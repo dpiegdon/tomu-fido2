@@ -17,7 +17,7 @@ CSRC += $(CHOPSTX)/mcu/usb-usbip.c
 endif
 endif
 ifneq ($(USE_ADC),)
-CSRC += $(CHOPSTX)/contrib/adc-$(CHIP).c
+CSRC += $(CHOPSTX)/mcu/adc-$(CHIP).c
 endif
 
 INCDIR += $(CHOPSTX)

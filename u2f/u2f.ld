@@ -12,7 +12,7 @@ __process2_stack_size__  = 0x0100; /* blk            (depth  104)       */
 __process3_stack_size__  = 0x0180; /* usb-hid        (depth  200)       */
 __process4_stack_size__  = 0x0a00; /* u2f-hid/CTAP2  (depth 2100)       */
 __process5_stack_size__  = 0x0180; /* rng            (depth  208)       */
-__process6_stack_size__  = 0x0180; /* pbt / csn      (depth  152)       */
+__process6_stack_size__  = 0x0180; /* csn (touch)    (depth  152)       */
 
 /*
  * Persistent storage at the top of the flash (1 KiB pages), all of it

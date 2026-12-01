@@ -41,7 +41,6 @@
 #include "u2f-hid.h"
 #include "random.h"
 #include "adc.h"
-// #include "pbt.h"
 #include "csn.h"
 #include "platform.h"
 #include "ctap2.h"
@@ -144,7 +143,6 @@ main (int argc, const char *argv[])
 
   random_init ();
 
-  // pbt_init ();
 
   capsense_init ();
 

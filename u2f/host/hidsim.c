@@ -232,7 +232,7 @@ hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
 }
 
 /* ------------------------------------------------------------------ */
-/* Touch button (pbt.h / csn.h) */
+/* Touch button (csn.h) */
 
 int
 user_presence_get (void)

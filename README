@@ -1,3 +1,18 @@
+FIDO2 firmware for Tomu
+=======================
+
+This repository is a cut-down copy of Chopstx (the im-tomu "efm32"
+branch) that carries a FIDO2 / U2F security key firmware for the
+original Tomu (EFM32HG309).  The firmware, its documentation and its
+tests live in the directory "u2f"; start with u2f/README.md.
+
+Everything not needed to build that firmware (other MCU ports, boards,
+examples, the GNU/Linux emulation and the manual) has been removed.
+What follows is the original Chopstx README; parts of it refer to files
+which are no longer here.
+
+----------------------------------------------------------------------
+
 Chopstx - Threads and only Threads
 							 Version 1.4
 							  2017-08-11

@@ -30,7 +30,7 @@
 #include <string.h>
 #include "sha256.h"
 #include "ecc.h"
-#include "pbt.h"
+#include "csn.h"
 #include "store.h"
 #include "u2f-apdu.h"
 
