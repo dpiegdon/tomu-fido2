@@ -35,6 +35,9 @@
 #include "usb-hid.h"
 #include "u2f-hid.h"
 #include "u2f-apdu.h"
+#include "store.h"
+#include "ctap2.h"
+#include "pbt.h"
 
 // Size of HID reports 
 
@@ -95,6 +98,9 @@ typedef struct {
 #define U2FHID_INIT         (TYPE_INIT | 0x06)  // Channel initialization
 #define U2FHID_WINK         (TYPE_INIT | 0x08)  // Send device identification wink
 #define U2FHID_SYNC         (TYPE_INIT | 0x3c)  // Protocol resync command
+#define CTAPHID_CBOR        (TYPE_INIT | 0x10)  // CTAP2 CBOR encoded message
+#define CTAPHID_CANCEL      (TYPE_INIT | 0x11)  // Cancel outstanding request
+#define CTAPHID_KEEPALIVE   (TYPE_INIT | 0x3b)  // Processing / waiting for UP
 #define U2FHID_ERROR        (TYPE_INIT | 0x3f)  // Error response
 
 #define U2FHID_VENDOR_FIRST (TYPE_INIT | 0x40)  // First vendor defined command
@@ -105,6 +111,12 @@ typedef struct {
 #define INIT_NONCE_SIZE         8       // Size of channel initialization challenge
 #define CAPFLAG_WINK            0x01    // Device supports WINK command
 #define CAPFLAG_LOCK            0x02    // Device supports LOCK command
+#define CAPFLAG_CBOR            0x04    // Device supports CTAPHID_CBOR
+
+// CTAPHID_KEEPALIVE status
+
+#define KEEPALIVE_PROCESSING    1
+#define KEEPALIVE_UPNEEDED      2
 
 typedef struct {
   uint8_t nonce[INIT_NONCE_SIZE];       // Client application nonce
@@ -148,11 +160,17 @@ typedef struct {
 #define PRIO_U2F_HID      4
 
 extern uint8_t __process4_stack_base__[], __process4_stack_size__[];
-#define STACK_ADDR_U2F_HID ((uint32_t)__process4_stack_base__)
-#define STACK_SIZE_U2F_HID ((uint32_t)__process4_stack_size__)
+#define STACK_ADDR_U2F_HID ((uintptr_t)__process4_stack_base__)
+#define STACK_SIZE_U2F_HID ((size_t)__process4_stack_size__)
 
-#define MAX_MSGLEN 1024
-#define MAX_APDU_CMDLEN 160
+/* Request: command byte + CBOR, or a U2F APDU. */
+#define MAX_MSGLEN (CTAP2_MAX_MSG_SIZE + 1)
+/* Response, shared by U2F and CTAP2. */
+#define MAX_RESPLEN U2F_APDU_RESP_MIN
+
+/* ctap_wait_up timing */
+#define UP_POLL_USEC     (100*1000)     /* keepalive interval */
+#define UP_TIMEOUT_POLLS 300            /* 30 s */
 
 struct u2f_hid {
   uint32_t next_cid;
@@ -161,10 +179,12 @@ struct u2f_hid {
   struct usb_hid *hid;
   uint8_t cmd;
   uint8_t seq;
-  uint8_t msg[MAX_MSGLEN];
-  uint8_t apdu_cmd[MAX_APDU_CMDLEN];
+  uint8_t aborted;      /* request superseded by INIT on its channel */
   uint16_t msg_len;
   uint16_t msg_pos;
+  /* Request and response must not overlap (ctap2_process). */
+  uint8_t msg[MAX_MSGLEN];
+  uint8_t resp[MAX_RESPLEN];
 };
 
 static struct u2f_hid u2f_hid;
@@ -215,10 +235,10 @@ u2f_send_init (struct u2f_hid *u2f, uint32_t cid, uint32_t resp_cid,
           sizeof (u2f->frame.init.data) - INIT_NONCE_SIZE);
   resp->cid = resp_cid;
   resp->versionInterface = U2FHID_IF_VERSION;
-  resp->versionMajor = 1;
-  resp->versionMinor = 1;
-  resp->versionBuild = 1;
-  resp->capFlags = 0;
+  resp->versionMajor = 2;
+  resp->versionMinor = 0;
+  resp->versionBuild = 0;
+  resp->capFlags = CAPFLAG_WINK | CAPFLAG_CBOR;
 
   hid_send (u2f->hid, (uint8_t *) &u2f->frame, sizeof (u2f->frame));
 }
@@ -281,6 +301,161 @@ uf2_reset (struct u2f_hid *u2f)
 
 extern uint8_t blink_is_on;
 
+/*
+ * Answer the INIT frame in u2f->frame: allocate a channel for a broadcast
+ * request, resynchronise an existing channel otherwise.
+ */
+static void
+u2f_handle_init (struct u2f_hid *u2f)
+{
+  uint32_t cid = u2f->frame.cid;
+
+  if (MSG_LEN (u2f->frame) != sizeof (U2FHID_INIT_REQ))
+    {
+      u2f_send_error (u2f, cid, ERR_INVALID_LEN);
+      return;
+    }
+
+  if (cid == CID_BROADCAST)
+    {
+      cid = u2f->next_cid;
+      u2f->next_cid += 2;
+      /* Never hand out the reserved IDs. */
+      if (u2f->next_cid == 0 || u2f->next_cid == CID_BROADCAST)
+        u2f->next_cid = 1;
+    }
+
+  u2f_send_init (u2f, u2f->frame.cid, cid, u2f->frame.init.data);
+}
+
+/* Frames that are invalid whatever the state: reply and drop them. */
+static int
+u2f_bad_cid (struct u2f_hid *u2f)
+{
+  if (u2f->frame.cid == 0 ||
+      (u2f->frame.cid == CID_BROADCAST
+       && u2f->frame.init.cmd != U2FHID_INIT))
+    {
+      u2f_send_error (u2f, u2f->frame.cid, ERR_INVALID_CID);
+      return 1;
+    }
+
+  return 0;
+}
+
+static void
+u2f_send_keepalive (struct u2f_hid *u2f, uint8_t status)
+{
+  memset (u2f->frame.init.data, 0, sizeof (u2f->frame.init.data));
+  u2f->frame.cid = u2f->cid;
+  u2f->frame.init.cmd = CTAPHID_KEEPALIVE;
+  u2f->frame.init.data[0] = status;
+  SET_MSG_LEN (u2f->frame, 1);
+  hid_send (u2f->hid, (uint8_t *) &u2f->frame, sizeof (u2f->frame));
+}
+
+/*
+ * Called by ctap2.c while a CTAPHID_CBOR request on u2f->cid is being
+ * processed: wait for a touch, sending keepalives every 100 ms and
+ * serving other channels meanwhile.  Only u2f->frame is used, the
+ * request (u2f->msg) and response (u2f->resp) buffers are left alone.
+ */
+uint8_t
+ctap_wait_up (void)
+{
+  struct u2f_hid *u2f = &u2f_hid;
+  uint32_t polls;
+  int err;
+
+  /* Only a touch made after the request counts. */
+  user_presence_reset ();
+
+  /*
+   * Every iteration counts as one interval, also when it ends early
+   * because a frame arrived: then the timeout comes sooner, never
+   * later, and a keepalive still goes out after each frame.
+   */
+  for (polls = 0; polls < UP_TIMEOUT_POLLS; polls++)
+    {
+      blink_is_on = 1;
+
+      if (user_presence_get ())
+        {
+          user_presence_reset ();
+          return CTAP2_OK;
+        }
+
+      err = hid_recv (u2f->hid, (uint8_t *) &u2f->frame,
+                      sizeof (u2f->frame), UP_POLL_USEC);
+
+      if (err != -1 && !u2f_bad_cid (u2f)
+          && FRAME_TYPE (u2f->frame) == TYPE_INIT)
+        {
+          if (u2f->frame.cid == u2f->cid)
+            {
+              if (u2f->frame.init.cmd == CTAPHID_CANCEL)
+                return CTAP2_ERR_KEEPALIVE_CANCEL;
+              if (u2f->frame.init.cmd == U2FHID_INIT)
+                {
+                  /* Resync of our channel: abort, answer the INIT
+                     instead of the request. */
+                  u2f_handle_init (u2f);
+                  u2f->aborted = 1;
+                  return CTAP2_ERR_KEEPALIVE_CANCEL;
+                }
+              u2f_send_error (u2f, u2f->frame.cid, ERR_CHANNEL_BUSY);
+            }
+          else if (u2f->frame.init.cmd == U2FHID_INIT)
+            u2f_handle_init (u2f);
+          else if (u2f->frame.init.cmd != CTAPHID_CANCEL)
+            u2f_send_error (u2f, u2f->frame.cid, ERR_CHANNEL_BUSY);
+        }
+      /* Continuation frames can not start anything: dropped. */
+
+      u2f_send_keepalive (u2f, KEEPALIVE_UPNEEDED);
+    }
+
+  return CTAP2_ERR_USER_ACTION_TIMEOUT;
+}
+
+/* Process the complete message in u2f->msg and send the response. */
+static void
+u2f_dispatch (struct u2f_hid *u2f)
+{
+  uint32_t resp_len;
+
+  switch (u2f->cmd)
+    {
+      case U2FHID_PING:
+        u2f_send_msg (u2f, u2f->cid, U2FHID_PING, u2f->msg, u2f->msg_len);
+        break;
+      case U2FHID_MSG:
+        u2f_apdu_command_do (u2f->msg, u2f->msg_len,
+                             u2f->resp, sizeof (u2f->resp), &resp_len);
+        u2f_send_msg (u2f, u2f->cid, U2FHID_MSG, u2f->resp, resp_len);
+        break;
+      case CTAPHID_CBOR:
+        u2f->aborted = 0;
+        /* The elliptic curve work takes a second or two on this CPU:
+           tell the host right away that we are alive. */
+        u2f_send_keepalive (u2f, KEEPALIVE_PROCESSING);
+        resp_len = ctap2_process (u2f->msg, u2f->msg_len,
+                                  u2f->resp, sizeof (u2f->resp));
+        if (!u2f->aborted)
+          u2f_send_msg (u2f, u2f->cid, CTAPHID_CBOR, u2f->resp, resp_len);
+        break;
+      case U2FHID_WINK:
+        blink_is_on = 1;
+        u2f_send_msg (u2f, u2f->cid, U2FHID_WINK, u2f->resp, 0);
+        break;
+      default:
+        u2f_send_error (u2f, u2f->cid, ERR_INVALID_CMD);
+    }
+
+  /* Scrub secrets such as a PIN token or hmac-secret output. */
+  memset (u2f->resp, 0, sizeof (u2f->resp));
+}
+
 static void *
 u2f_hid_main (void *arg)
 {
@@ -288,7 +463,8 @@ u2f_hid_main (void *arg)
   int remain = 0;
   int err;
 
-  u2f_apdu_init ();
+  store_init ();
+  ctap2_init ();
 
   while (1)
     {
@@ -307,36 +483,25 @@ u2f_hid_main (void *arg)
 
       blink_is_on = 1;
 
-      if (u2f->frame.cid == 0 ||
-          (u2f->frame.cid == CID_BROADCAST
-           && u2f->frame.init.cmd != U2FHID_INIT))
-        {
-          u2f_send_error (u2f, u2f->frame.cid, ERR_INVALID_CID);
-          continue;
-        }
+      if (u2f_bad_cid (u2f))
+        continue;
 
       if (u2f->frame.init.cmd == U2FHID_INIT)
         {
-          if (MSG_LEN (u2f->frame) != sizeof (U2FHID_INIT_REQ))
-            {
-              u2f_send_error (u2f, u2f->frame.cid, ERR_INVALID_LEN);
-              continue;
-            }
-
           if (u2f->frame.cid == u2f->cid)
-            {
-              uf2_reset (u2f);
-            }
+            uf2_reset (u2f);
 
-          u2f_send_init (
-            u2f,
-            u2f->frame.cid,
-            u2f->frame.cid == CID_BROADCAST ?
-              u2f->next_cid : u2f->frame.cid,
-            u2f->frame.init.data);
+          u2f_handle_init (u2f);
+          continue;
+        }
 
-          u2f->next_cid += 2;
-
+      if (u2f->frame.init.cmd == CTAPHID_CANCEL)
+        {
+          /* Never answered.  Nothing is pending outside ctap_wait_up,
+             except possibly a partly received message on this channel,
+             which is dropped. */
+          if (u2f->frame.cid == u2f->cid)
+            uf2_reset (u2f);
           continue;
         }
 
@@ -366,12 +531,13 @@ u2f_hid_main (void *arg)
 
           u2f->cid = u2f->frame.cid;
           u2f->cmd = u2f->frame.init.cmd;
+          u2f->seq = 0;
           u2f_msg_init (u2f, MSG_LEN (u2f->frame));
           remain = u2f_msg_append (u2f, u2f->frame.init.data,
                                    sizeof (u2f->frame.init.data));
         }
       else if (FRAME_TYPE (u2f->frame) == TYPE_CONT &&
-               u2f->cid == u2f->frame.cid)
+               u2f->cmd && u2f->cid == u2f->frame.cid)
         {
           if (u2f->frame.cont.seq != u2f->seq++)
             {
@@ -382,33 +548,12 @@ u2f_hid_main (void *arg)
           remain = u2f_msg_append (u2f, u2f->frame.cont.data,
                                    sizeof (u2f->frame.cont.data));
         }
+      else
+        continue;       /* stray continuation frame */
 
       if (remain == 0 && u2f->cmd)
         {
-          uint32_t resp_len;
-
-          switch (u2f->cmd)
-            {
-              case U2FHID_PING:
-                u2f_send_msg (u2f, u2f->cid, U2FHID_PING, u2f->msg,
-                              u2f->msg_len);
-                break;
-              case U2FHID_MSG:
-                if (u2f->msg_len > MAX_APDU_CMDLEN)
-                  {
-                    u2f_send_error (u2f, u2f->frame.cid, ERR_INVALID_LEN);
-                    uf2_reset (u2f);
-                    continue;
-                  }
-                memcpy (u2f->apdu_cmd, u2f->msg, u2f->msg_len);
-                memset (u2f->msg, 0, MAX_MSGLEN);
-                u2f_apdu_command_do (u2f->apdu_cmd, u2f->msg_len,
-                                     u2f->msg, &resp_len);
-                u2f_send_msg (u2f, u2f->cid, U2FHID_MSG, u2f->msg, resp_len);
-                break;
-              default:
-                u2f_send_error (u2f, u2f->cid, ERR_INVALID_CMD);
-            }
+          u2f_dispatch (u2f);
           uf2_reset (u2f);
         }
     }

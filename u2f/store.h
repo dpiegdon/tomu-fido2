@@ -1,0 +1,99 @@
+/*
+ * store.h - persistent storage and credential key derivation
+ *
+ * This file is a part of FIDO2 firmware for Tomu.
+ * License: GPLv3 or later, see u2f.c for the full notice.
+ */
+
+#ifndef __U2F_STORE_H__
+#define __U2F_STORE_H__
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define FLASH_PAGE_SIZE 1024
+
+#define KEY_SIZE        32      /* EC private key / HMAC key size */
+#define HASH_SIZE       32
+#define NONCE_SIZE      32
+#define CRED_ID_SIZE    (HASH_SIZE + NONCE_SIZE)
+
+#define PIN_RETRIES     8
+#define PIN_HASH_SIZE   16
+
+/*
+ * Mutable device state: signature counter and PIN.  Kept as an append-only
+ * log of fixed-size records spread over two flash pages, so that neither a
+ * power loss nor a page erase can ever lose the current record.
+ */
+struct state
+{
+  uint32_t seq;                 /* record sequence number, starts at 1 */
+  uint32_t ctr;                 /* signature counter */
+  uint8_t pin_hash[PIN_HASH_SIZE];
+  uint8_t retries;              /* PIN retries left */
+  uint8_t pin_set;
+  uint8_t reserved[2];
+  uint32_t check;               /* ~seq, written last */
+};
+
+/* RAM copy of the current state.  Modify, then call state_save (). */
+extern struct state st;
+
+void state_save (void);
+
+/*
+ * Resident (discoverable) credential.  One slot is a quarter of a page.
+ */
+#define RK_UID_MAX      64
+#define RK_NAME_MAX     48
+#define RK_DISP_MAX     40
+
+struct rk
+{
+  uint32_t marker;              /* erased / RK_VALID / 0 = deleted */
+  uint8_t rp_id_hash[HASH_SIZE];
+  uint8_t cred_id[CRED_ID_SIZE];
+  uint8_t uid_len;
+  uint8_t name_len;
+  uint8_t disp_len;
+  uint8_t reserved;
+  uint8_t uid[RK_UID_MAX];
+  uint8_t name[RK_NAME_MAX];
+  uint8_t disp[RK_DISP_MAX];
+};
+
+/* Next valid slot after PREV (NULL to start) for RP_ID_HASH. */
+const struct rk *rk_find (const struct rk *prev, const uint8_t *rp_id_hash);
+/* Store RK, replacing a credential of the same RP and user.  The marker
+   is set by this function.  Returns 0, or -1 when the store is full. */
+int rk_store (struct rk *rk);
+
+/* Generate the device key on first boot, load the state. */
+void store_init (void);
+/* Wipe everything and generate a new device key. */
+void store_reset (void);
+
+/*
+ * Credentials.  A credential ID is TAG || NONCE; the private key is
+ * derived from the device key, the application/RP ID hash and the nonce,
+ * so nothing has to be stored for non-resident credentials.  The scheme
+ * is shared by U2F and CTAP2.
+ */
+int cred_new (const uint8_t *app_id, uint8_t *cred_id, uint8_t *priv);
+int cred_recover (const uint8_t *app_id, const uint8_t *cred_id,
+                  uint32_t cred_id_len, uint8_t *priv);
+/* hmac-secret CredRandom for a credential, separate for UV / no UV. */
+void cred_random (const uint8_t *cred_id, uint8_t uv, uint8_t *out);
+
+/* Helpers */
+int rng (uint8_t *buf, size_t size);
+/* HMAC-SHA-256 of A || B with a 32-byte key.  B may be NULL. */
+void hmac2 (const uint8_t *key, const uint8_t *a, uint32_t a_len,
+            const uint8_t *b, uint32_t b_len, uint8_t *out);
+/* Constant time comparison; returns 0 if equal. */
+int ct_cmp (const uint8_t *a, const uint8_t *b, uint32_t len);
+/* ECDSA sign HASH with PRIV, write DER signature; returns its length. */
+int sign_der (const uint8_t *priv, const uint8_t *hash, uint8_t *der);
+
+#endif

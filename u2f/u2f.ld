@@ -1,20 +1,39 @@
 /*
  * EFM32HG memory setup.
+ *
+ * Stack sizes: worst-case depth from -fstack-usage / -fcallgraph-info
+ * plus 36 bytes for an exception frame, with at least ~140 bytes spare
+ * (see README.md, "RAM").
  */
-__main_stack_size__      = 0x0200; /* Idle+Exception handlers */
-__process0_stack_size__  = 0x0200; /* Main program            */
-__process1_stack_size__  = 0x0100; /* pwd                     */
-__process2_stack_size__  = 0x0100; /* blk                     */
-__process3_stack_size__  = 0x0200; /* usb-hid                 */
-__process4_stack_size__  = 0x0800; /* u2f-hid                 */
-__process5_stack_size__  = 0x0200; /* rng                     */
-__process6_stack_size__  = 0x0200; /* pbt / csn               */
+__main_stack_size__      = 0x0200; /* Idle+Exception handlers           */
+__process0_stack_size__  = 0x0180; /* Main program   (depth  144)       */
+__process1_stack_size__  = 0x0100; /* pwm            (depth   88)       */
+__process2_stack_size__  = 0x0100; /* blk            (depth  104)       */
+__process3_stack_size__  = 0x0180; /* usb-hid        (depth  200)       */
+__process4_stack_size__  = 0x0a00; /* u2f-hid/CTAP2  (depth 2100)       */
+__process5_stack_size__  = 0x0180; /* rng            (depth  208)       */
+__process6_stack_size__  = 0x0180; /* pbt / csn      (depth  152)       */
+
+/*
+ * Persistent storage at the top of the flash (1 KiB pages), all of it
+ * erased by Toboot on bootloader entry (see erase_mask_hi in platform.c):
+ *   1 page          device key
+ *   2 pages         state log (signature counter, PIN)
+ *   RK_PAGES pages  resident credentials, 4 per page
+ * RK_PAGES comes from the Makefile through build/rk_pages.ld.  It has to
+ * be defined in the script (not with --defsym) to be usable in MEMORY.
+ */
+INCLUDE build/rk_pages.ld
+
+__flash_page_size__     = 1024;
+__storage_size__        = (3 + RK_PAGES) * __flash_page_size__;
+__flash_end__           = 0x00010000;   /* 64 KiB part */
 
 MEMORY
 {
-    flash  : org = 0x00004000, len = 46k
-    ram : org = 0x20000000, len = 8k
-    flash1 : org = 0x00004000+0xb800, len = 2k
+    flash   : org = 0x00004000, len = __flash_end__ - 0x00004000 - __storage_size__
+    storage : org = __flash_end__ - __storage_size__, len = __storage_size__
+    ram     : org = 0x20000000, len = 8k
 }
 
 __ram_start__           = ORIGIN(ram);
@@ -149,26 +168,35 @@ SECTIONS
         *(.bss.*)
         . = ALIGN(4);
         *(COMMON)
-        . = ALIGN(512);
-    __usb_bdt__ = .;
-        . += 512;
+        . = ALIGN(4);
         PROVIDE(_bss_end = .);
     } > ram
 
-    .flash_storage :
-    {
-        . = ALIGN (1024);
-        _device_key_base = .;
-        *(.device.key);
-        . = ALIGN (1024);
-        _auth_ctr_base = .;
-        *(.auth.ctr);
-        . = ALIGN (1024);
-    } > flash1
-
     PROVIDE(end = .);
     _end            = .;
+
+    /*
+     * Erased (0xff) storage pages.  A real PROGBITS section so that the
+     * image erases them when flashed and inject_key.py can replace the
+     * contents with objcopy --update-section.
+     */
+    .flash_storage :
+    {
+        _device_key_base = .;
+        BYTE(0xff);
+        . = _device_key_base + __flash_page_size__;
+        _state_base = .;
+        . = _state_base + 2 * __flash_page_size__;
+        _rk_base = .;
+        . = _rk_base + RK_PAGES * __flash_page_size__;
+        _rk_end = .;
+    } > storage =0xff
 }
 
 __heap_base__   = _end;
 __heap_end__    = __ram_end__;
+
+ASSERT(RK_PAGES >= 1 && 3 + RK_PAGES <= 32, "RK_PAGES out of range")
+ASSERT(_device_key_base == ORIGIN(storage), "storage misplaced")
+ASSERT(_rk_end == __flash_end__, "storage does not end at the top of flash")
+ASSERT(_device_key_base % __flash_page_size__ == 0, "storage not page aligned")

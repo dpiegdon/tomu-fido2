@@ -37,6 +37,26 @@
 
 #include <mcu/efm32.h>
 
+/*
+ * Pages erased by Toboot when the bootloader is entered: all persistent
+ * storage (device key, state log, resident credentials, see u2f.ld), so
+ * that no secret survives a firmware update.  The storage occupies the
+ * last 3 + RK_PAGES of the 64 one-KiB flash pages; bit n of
+ * erase_mask_hi stands for page 32 + n.
+ */
+#ifndef RK_PAGES
+#error RK_PAGES must be defined (see Makefile)
+#endif
+#define FLASH_PAGES     64
+#define STORAGE_PAGES   (3 + RK_PAGES)
+#define STORAGE_FIRST   (FLASH_PAGES - STORAGE_PAGES)
+
+_Static_assert (STORAGE_PAGES <= 32 && STORAGE_FIRST >= 32,
+                "storage must lie within the pages covered by erase_mask_hi");
+_Static_assert (STORAGE_FIRST > 16, "storage overlaps the application start");
+
+#define ERASE_MASK_HI   (0xffffffffu << (STORAGE_FIRST - 32))
+
 static struct toboot_configuration
 __attribute__ ((used, section(".toboot.config")))
 toboot_config = {
@@ -47,7 +67,7 @@ toboot_config = {
   .config = TOBOOT_CONFIG_FLAG_AUTORUN,
   .lock_entry = 0,
   .erase_mask_lo = 0x00000000,
-  .erase_mask_hi = 0xc0000000,
+  .erase_mask_hi = ERASE_MASK_HI,
   .reserved_hash = 0
 };
 

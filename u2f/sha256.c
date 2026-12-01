@@ -70,30 +70,10 @@ static void memcpy_output_bswap32 (unsigned char *dst, const uint32_t *p)
 #define ch(x,y,z)       ((z) ^ ((x) & ((y) ^ (z))))
 #define maj(x,y,z)      (((x) & (y)) | ((z) & ((x) ^ (y))))
 
-/* round transforms for SHA256 compression functions */
-#define vf(n,i) v[(n - i) & 7]
-
-#define hf(i) (p[i & 15] += \
-    g_1(p[(i + 14) & 15]) + p[(i + 9) & 15] + g_0(p[(i + 1) & 15]))
-
-#define v_cycle0(i)                                 \
-    p[i] = __builtin_bswap32 (p[i]);                \
-    vf(7,i) += p[i] + k_0[i]                        \
-    + s_1(vf(4,i)) + ch(vf(4,i),vf(5,i),vf(6,i));   \
-    vf(3,i) += vf(7,i);                             \
-    vf(7,i) += s_0(vf(0,i))+ maj(vf(0,i),vf(1,i),vf(2,i))
-
-#define v_cycle(i, j)                               \
-    vf(7,i) += hf(i) + k_0[i+j]                     \
-    + s_1(vf(4,i)) + ch(vf(4,i),vf(5,i),vf(6,i));   \
-    vf(3,i) += vf(7,i);                             \
-    vf(7,i) += s_0(vf(0,i))+ maj(vf(0,i),vf(1,i),vf(2,i))
-
 #define s_0(x)  (rotr32((x),  2) ^ rotr32((x), 13) ^ rotr32((x), 22))
 #define s_1(x)  (rotr32((x),  6) ^ rotr32((x), 11) ^ rotr32((x), 25))
 #define g_0(x)  (rotr32((x),  7) ^ rotr32((x), 18) ^ ((x) >>  3))
 #define g_1(x)  (rotr32((x), 17) ^ rotr32((x), 19) ^ ((x) >> 10))
-#define k_0     k256
 
 static const uint32_t k256[64] = {
   0X428A2F98, 0X71374491, 0XB5C0FBCF, 0XE9B5DBA5,
@@ -114,36 +94,41 @@ static const uint32_t k256[64] = {
   0X90BEFFFA, 0XA4506CEB, 0XBEF9A3F7, 0XC67178F2,
 };
 
+/*
+ * Compact implementation: one round per loop iteration, message schedule
+ * kept in a 16-word circular buffer (ctx->wbuf, big endian on input).
+ */
 void
 sha256_process (sha256_context *ctx)
 {
-  uint32_t i;
-  uint32_t *p = ctx->wbuf;
+  uint32_t i, t1, t2;
+  uint32_t *w = ctx->wbuf;
   uint32_t v[8];
 
   memcpy (v, ctx->state, 8 * sizeof (uint32_t));
 
-  v_cycle0 ( 0); v_cycle0 ( 1); v_cycle0 ( 2); v_cycle0 ( 3);
-  v_cycle0 ( 4); v_cycle0 ( 5); v_cycle0 ( 6); v_cycle0 ( 7);
-  v_cycle0 ( 8); v_cycle0 ( 9); v_cycle0 (10); v_cycle0 (11);
-  v_cycle0 (12); v_cycle0 (13); v_cycle0 (14); v_cycle0 (15);
-
-  for (i = 16; i < 64; i += 16)
+  for (i = 0; i < 64; i++)
     {
-      v_cycle ( 0, i); v_cycle ( 1, i); v_cycle ( 2, i); v_cycle ( 3, i);
-      v_cycle ( 4, i); v_cycle ( 5, i); v_cycle ( 6, i); v_cycle ( 7, i);
-      v_cycle ( 8, i); v_cycle ( 9, i); v_cycle (10, i); v_cycle (11, i);
-      v_cycle (12, i); v_cycle (13, i); v_cycle (14, i); v_cycle (15, i);
+      if (i < 16)
+        w[i] = __builtin_bswap32 (w[i]);
+      else
+        w[i & 15] += g_1 (w[(i + 14) & 15]) + w[(i + 9) & 15]
+                     + g_0 (w[(i + 1) & 15]);
+
+      t1 = v[7] + s_1 (v[4]) + ch (v[4], v[5], v[6]) + k256[i] + w[i & 15];
+      t2 = s_0 (v[0]) + maj (v[0], v[1], v[2]);
+      v[7] = v[6];
+      v[6] = v[5];
+      v[5] = v[4];
+      v[4] = v[3] + t1;
+      v[3] = v[2];
+      v[2] = v[1];
+      v[1] = v[0];
+      v[0] = t1 + t2;
     }
 
-  ctx->state[0] += v[0];
-  ctx->state[1] += v[1];
-  ctx->state[2] += v[2];
-  ctx->state[3] += v[3];
-  ctx->state[4] += v[4];
-  ctx->state[5] += v[5];
-  ctx->state[6] += v[6];
-  ctx->state[7] += v[7];
+  for (i = 0; i < 8; i++)
+    ctx->state[i] += v[i];
 }
 
 void
@@ -176,8 +161,8 @@ sha256_finish (sha256_context *ctx, unsigned char output[32])
   uint32_t last = (ctx->total[0] & SHA256_MASK);
 
   ctx->wbuf[last >> 2] = __builtin_bswap32 (ctx->wbuf[last >> 2]);
-  ctx->wbuf[last >> 2] &= 0xffffff80 << (8 * (~last & 3));
-  ctx->wbuf[last >> 2] |= 0x00000080 << (8 * (~last & 3));
+  ctx->wbuf[last >> 2] &= 0xffffff80U << (8 * (~last & 3));
+  ctx->wbuf[last >> 2] |= 0x00000080U << (8 * (~last & 3));
   ctx->wbuf[last >> 2] = __builtin_bswap32 (ctx->wbuf[last >> 2]);
 
   if (last > SHA256_BLOCK_SIZE - 9)

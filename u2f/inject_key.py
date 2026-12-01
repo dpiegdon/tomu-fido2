@@ -1,68 +1,122 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 #
-# Use this script to inject your own private key and authentication counter
-# into U2F binary. Might be useful if you want keys to survive firmware updates.
+# Use this script to inject your own device key and signature counter
+# into the firmware image.  Useful if you want credentials to survive
+# firmware updates (entering the Toboot bootloader erases the key), or to
+# keep the registrations of the old U2F firmware: use the same key file.
+#
+# The device key is the secret all credential keys are derived from.  It
+# can be given as an EC private key in DER format (as for the old U2F
+# firmware) or as a raw 32-byte file.
 #
 # Example:
 #
 # Generate EC private key with openssl:
 # > openssl ecparam -name prime256v1 -genkey -noout -outform der > key.der
 #
-# Inject generated key into u2f.bin and set auth counter to 100:
+# Inject generated key into u2f.elf / u2f.bin and set the counter to 100:
 # > python3 inject_key.py --key key.der --ctr 100
 #
+# Keep key.der somewhere safe and offline: anyone who has it can use
+# every credential made with this token.
+#
 
-from __future__ import print_function
-from asn1crypto.keys import ECPrivateKey
-import hashlib
 import argparse
-import sys
-import struct
+import hashlib
 import os
-import tempfile
+import struct
 import subprocess
+import sys
+import tempfile
+
+SECTION = ".flash_storage"
+PAGE_SIZE = 1024
+PIN_RETRIES = 8
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--elf", default="build/u2f.elf",
                     help=".elf file to inject keys into")
-parser.add_argument("--key", help="EC private key in DER format")
-parser.add_argument("--ctr", default=1, type=int, help="value of auth counter")
+parser.add_argument("--key", help="EC private key in DER format, or a raw "
+                    "32-byte key (default: read from stdin)")
+parser.add_argument("--ctr", default=1, type=int,
+                    help="value of the signature counter")
+parser.add_argument("--objcopy", default="arm-none-eabi-objcopy")
+parser.add_argument("--nm", default="arm-none-eabi-nm")
 args = parser.parse_args()
 
-# load and parse private key
+if not 0 <= args.ctr < 2**32:
+    sys.exit("--ctr must fit in 32 bits")
+
+# load the key
 if args.key:
     with open(args.key, "rb") as f:
-        der = f.read()
+        data = f.read()
 else:
-    stdin = sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin
-    der = stdin.read()
-key = ECPrivateKey.load(der)
+    data = sys.stdin.buffer.read()
 
-# convert key into raw bytes and calculate it's sha256
-key_bytes = bytearray.fromhex(format(key["private_key"].native, '064x'))
+if len(data) == 32:
+    key_bytes = data
+else:
+    from asn1crypto.keys import ECPrivateKey
+    key = ECPrivateKey.load(data)
+    key_bytes = bytes.fromhex(format(key["private_key"].native, "064x"))
+assert len(key_bytes) == 32
 key_hash = hashlib.sha256(key_bytes).digest()
 
-# fill authentication counter
-ctr_bytes = struct.pack("<I", args.ctr) * 256
-
-# pad key and append ctr to produce 2k output blob
-blob = (key_bytes + key_hash).ljust(1024, b"\x00") + ctr_bytes
-
-assert len(blob) == 2048
 fname, fext = os.path.splitext(args.elf)
 assert fext == ".elf"
 
-with tempfile.NamedTemporaryFile(delete=True) as f:
+# Storage layout from the ELF symbols (see u2f.ld and store.c)
+syms = {}
+out = subprocess.check_output([args.nm, args.elf], universal_newlines=True)
+for line in out.splitlines():
+    parts = line.split()
+    if len(parts) == 3:
+        syms[parts[2]] = int(parts[0], 16)
+base = syms["_device_key_base"]
+state_off = syms["_state_base"] - base
+size = syms["_rk_end"] - base
+assert state_off == PAGE_SIZE and size % PAGE_SIZE == 0
+
+# Cross-check with the section size in the ELF
+with tempfile.TemporaryDirectory() as d:
+    sec = os.path.join(d, "sec.bin")
+    subprocess.check_call([args.objcopy, "-O", "binary", "--only-section",
+                           SECTION, args.elf, sec])
+    if os.path.getsize(sec) != size:
+        sys.exit("unexpected %s size %d (expected %d)"
+                 % (SECTION, os.path.getsize(sec), size))
+
+# Device key page: key || sha256(key), rest erased
+blob = bytearray(b"\xff" * size)
+blob[0:64] = key_bytes + key_hash
+
+# First state record (struct state in store.h), little endian
+seq = 1
+record = struct.pack("<II16sBB2sI",
+                     seq,                       # seq
+                     args.ctr,                  # ctr
+                     bytes(16),                 # pin_hash
+                     PIN_RETRIES,               # retries
+                     0,                         # pin_set
+                     bytes(2),                  # reserved
+                     ~seq & 0xffffffff)         # check
+assert len(record) == 32
+blob[state_off:state_off + len(record)] = record
+
+with tempfile.NamedTemporaryFile(delete=False) as f:
     f.write(blob)
-    f.flush()
-    # replace contents of .flash_storage section with desired key and counter
-    ret = subprocess.call(["arm-none-eabi-objcopy", "--update-section",
-                           ".flash_storage=" + f.name, args.elf])
-    if ret != 0:
-        raise Exception("Failed to patch .elf file!")
+    tmp = f.name
+try:
+    # replace contents of the storage section with key and state
+    subprocess.check_call([args.objcopy, "--update-section",
+                           SECTION + "=" + tmp, args.elf])
     # generate binary for bootloader
-    ret = subprocess.call(["arm-none-eabi-objcopy", "-O", "binary",
+    subprocess.check_call([args.objcopy, "-O", "binary",
                            args.elf, fname + ".bin"])
-    if ret != 0:
-        raise Exception("Failed to create .bin file!")
+finally:
+    os.unlink(tmp)
+
+print("Injected key and counter %d into %s and %s"
+      % (args.ctr, args.elf, fname + ".bin"))

@@ -176,13 +176,15 @@ static const uint8_t usb_string1[] = {
 };
 
 static const uint8_t usb_string2[] = {
-  17*2+2,                           /* bLength */
+  18*2+2,                           /* bLength */
   STRING_DESCRIPTOR,                /* bDescriptorType */
-  /* Product name: "U2F-token (EFM32)" */
-  'U', 0, '2', 0, 'F', 0, '-', 0, 't', 0, 'o', 0, 'k', 0, 'e', 0,
-  'n', 0, ' ', 0, '(', 0, 'E', 0, 'F', 0, 'M', 0, '3', 0, '2', 0,
-  ')', 0,
+  /* Product name: "FIDO2 token (Tomu)" */
+  'F', 0, 'I', 0, 'D', 0, 'O', 0, '2', 0, ' ', 0, 't', 0, 'o', 0,
+  'k', 0, 'e', 0, 'n', 0, ' ', 0, '(', 0, 'T', 0, 'o', 0, 'm', 0,
+  'u', 0, ')', 0,
 };
+
+_Static_assert (sizeof (usb_string2) == 18*2+2, "usb_string2 bLength");
 
 /*
  * Serial Number string.

@@ -1,0 +1,63 @@
+/*
+ * ctap2.h - FIDO2 / CTAP2 authenticator commands
+ *
+ * This file is a part of FIDO2 firmware for Tomu.
+ * License: GPLv3 or later, see u2f.c for the full notice.
+ */
+
+#ifndef __U2F_CTAP2_H__
+#define __U2F_CTAP2_H__
+
+#include <stdint.h>
+
+/* Largest CBOR request we accept (advertised in authenticatorGetInfo). */
+#define CTAP2_MAX_MSG_SIZE 1024
+
+/* Status codes */
+#define CTAP2_OK                        0x00
+#define CTAP1_ERR_INVALID_COMMAND       0x01
+#define CTAP1_ERR_INVALID_PARAMETER     0x02
+#define CTAP1_ERR_INVALID_LENGTH        0x03
+#define CTAP2_ERR_CBOR_UNEXPECTED_TYPE  0x11
+#define CTAP2_ERR_MISSING_PARAMETER     0x14
+#define CTAP2_ERR_CREDENTIAL_EXCLUDED   0x19
+#define CTAP2_ERR_UNSUPPORTED_ALGORITHM 0x26
+#define CTAP2_ERR_OPERATION_DENIED      0x27
+#define CTAP2_ERR_KEY_STORE_FULL        0x28
+#define CTAP2_ERR_UNSUPPORTED_OPTION    0x2b
+#define CTAP2_ERR_KEEPALIVE_CANCEL      0x2d
+#define CTAP2_ERR_NO_CREDENTIALS        0x2e
+#define CTAP2_ERR_USER_ACTION_TIMEOUT   0x2f
+#define CTAP2_ERR_NOT_ALLOWED           0x30
+#define CTAP2_ERR_PIN_INVALID           0x31
+#define CTAP2_ERR_PIN_BLOCKED           0x32
+#define CTAP2_ERR_PIN_AUTH_INVALID      0x33
+#define CTAP2_ERR_PIN_AUTH_BLOCKED      0x34
+#define CTAP2_ERR_PIN_NOT_SET           0x35
+#define CTAP2_ERR_PIN_REQUIRED          0x36
+#define CTAP2_ERR_PIN_POLICY_VIOLATION  0x37
+#define CTAP1_ERR_OTHER                 0x7f
+
+void ctap2_init (void);
+
+/*
+ * Process one CTAPHID_CBOR message.  REQ is the command byte followed by
+ * the CBOR parameters.  The response (status byte followed by CBOR) is
+ * written to RESP; its length is returned.  REQ and RESP must not overlap.
+ */
+uint32_t ctap2_process (const uint8_t *req, uint32_t req_len,
+                        uint8_t *resp, uint32_t resp_max);
+
+/*
+ * Provided by the transport: block until the user touches the device,
+ * sending keepalives meanwhile.  Only a touch made after this call counts.
+ * Returns CTAP2_OK, CTAP2_ERR_KEEPALIVE_CANCEL or
+ * CTAP2_ERR_USER_ACTION_TIMEOUT.
+ */
+uint8_t ctap_wait_up (void);
+
+/* Non-zero while authenticatorReset is permitted (shortly after power
+   up).  Cleared by the main thread. */
+extern uint8_t ctap_reset_allowed;
+
+#endif

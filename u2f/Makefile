@@ -6,7 +6,14 @@ CHOPSTX = ..
 LDSCRIPT= u2f.ld
 CSRC = u2f.c usb-hid.c dbug.c u2f-hid.c u2f-apdu.c \
 	sha256.c neug.c random.c ec_p256r1.c bn.c jpc_p256r1.c \
-	call-ec_p256r1.c modp256r1.c mod.c hmac.c csn.c platform.c
+	call-ec_p256r1.c modp256r1.c mod.c hmac.c csn.c platform.c \
+	ctap2.c cbor.c aes.c store.c
+
+# Flash pages (1 KiB, 4 credentials each) for resident credentials.
+# Storage is 3 + RK_PAGES pages at the top of the flash; it is used by
+# the linker script (via build/rk_pages.ld) and by platform.c (toboot
+# erase mask).  Override with "make RK_PAGES=n".
+RK_PAGES = 8
 
 CHIP=efm32
 
@@ -24,7 +31,8 @@ OBJCOPY   = $(CROSS)objcopy
 
 MCU   = cortex-m0plus
 CWARN = -Wall -Wextra -Wstrict-prototypes
-DEFS  = -DMAKE_ENTRY_PUBLIC -DUSE_SYS3 -DFREE_STANDING -DMHZ=21
+DEFS  = -DMAKE_ENTRY_PUBLIC -DUSE_SYS3 -DFREE_STANDING -DMHZ=21 \
+	-DRK_PAGES=$(RK_PAGES)
 OPT   = -O3 -Os -fstack-usage
 LIBS  =
 
@@ -34,6 +42,18 @@ endif
 
 ####################
 include ../rules.mk
+
+# Regenerated only when RK_PAGES changes, so that the ELF and
+# platform.o are rebuilt exactly when needed.
+$(BUILDDIR)/rk_pages.ld: FORCE | $(BUILDDIR)
+	@echo 'RK_PAGES = $(RK_PAGES);' | cmp -s - $@ || \
+	  echo 'RK_PAGES = $(RK_PAGES);' > $@
+
+$(BUILDDIR)/$(PROJECT).elf: $(BUILDDIR)/rk_pages.ld
+$(BUILDDIR)/platform.o: $(BUILDDIR)/rk_pages.ld
+
+.PHONY: FORCE
+FORCE:
 
 board.h:
 	@echo Please make a symbolic link \'board.h\' to a file in ../board;

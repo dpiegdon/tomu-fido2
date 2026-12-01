@@ -1,0 +1,82 @@
+# Native (x86-64) test build of the Tomu FIDO2 firmware.
+#
+#   make            build the direct-level driver (and the HID-level one
+#                   when the transport sources are ready)
+#   make test       build and run the whole pytest suite, one process per
+#                   test file in parallel (run_tests.sh; logs in build/logs)
+#   make test-serial  the same in a single pytest process
+#   FUZZ_ITERS=n    fuzz iterations per fuzz test (default 150000)
+#   make clean
+
+FW      = ..
+OUT     = build
+CC      = gcc
+SAN     = -fsanitize=address,undefined -fno-sanitize-recover=all
+CFLAGS  = -g -O1 -fno-omit-frame-pointer $(SAN) -Wall -Wextra \
+          -Wno-unused-parameter -DHOST_BUILD \
+          -Istubs -I$(FW)
+LDFLAGS = $(SAN)
+
+# Existing crypto, compiled as-is (portable C paths).
+CRYPTO  = sha256.c hmac.c bn.c mod.c modp256r1.c jpc_p256r1.c \
+          ec_p256r1.c call-ec_p256r1.c
+# The CTAP2 modules under test.
+CTAP    = ctap2.c store.c cbor.c aes.c
+
+FW_OBJ  = $(addprefix $(OUT)/fw_,$(CRYPTO:.c=.o) $(CTAP:.c=.o))
+HOST_OBJ = $(OUT)/hostlib.o
+
+all: $(OUT)/direct hid
+
+$(OUT):
+	mkdir -p $(OUT)
+
+# Files we do not own get -fno-sanitize=shift: sha256.c has
+# "0x00000080 << 24" (int overflow, UB, see report); everything else keeps
+# the full UBSan set.
+CRYPTO_OBJ = $(addprefix $(OUT)/fw_,$(CRYPTO:.c=.o))
+$(CRYPTO_OBJ): CFLAGS += -fno-sanitize=shift
+
+$(OUT)/fw_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) Makefile | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/%.o: %.c hostlib.h $(wildcard $(FW)/*.h) Makefile | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/direct: $(OUT)/direct.o $(HOST_OBJ) $(FW_OBJ)
+	$(CC) $(LDFLAGS) $^ -o $@
+
+# ------------------------------------------------------------------
+# HID level: the real u2f-hid.c / u2f-apdu.c main loop over a unix
+# socket.  Built only if the transport already knows CTAPHID_CBOR.
+HID_FW  = u2f-hid.c u2f-apdu.c
+HID_OBJ = $(addprefix $(OUT)/hid_,$(HID_FW:.c=.o))
+
+hid:
+	@if grep -q ctap2_process $(FW)/u2f-hid.c; then \
+	  $(MAKE) --no-print-directory $(OUT)/hidsim; \
+	else \
+	  echo "NOTE: u2f-hid.c has no CTAPHID_CBOR yet, HID-level sim not built"; \
+	fi
+
+# Rebuilt whenever any firmware header changes (the other files move
+# under us).
+$(OUT)/hid_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) $(FW)/cert/certificates.c \
+                stubs/chopstx.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/hidsim.o: stubs/chopstx.h $(FW)/usb-hid.h $(FW)/u2f-hid.h $(FW)/ctap2.h
+
+$(OUT)/hidsim: $(OUT)/hidsim.o $(HOST_OBJ) $(FW_OBJ) $(HID_OBJ)
+	$(CC) $(LDFLAGS) $^ -lpthread -o $@
+
+test: all
+	./run_tests.sh
+
+test-serial: all
+	python3 -m pytest -q -p no:warnings tests
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: all hid test test-serial clean

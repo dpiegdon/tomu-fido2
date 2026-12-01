@@ -44,6 +44,7 @@
 // #include "pbt.h"
 #include "csn.h"
 #include "platform.h"
+#include "ctap2.h"
 
 static chopstx_mutex_t mtx;
 static chopstx_cond_t cnd0;
@@ -153,6 +154,11 @@ main (int argc, const char *argv[])
 
   hid = hid_open ();
   u2f_hid_open (hid);
+
+  /* authenticatorReset is only allowed during the first 10 s (counted
+     from here, ~0.2 s after power-up). */
+  chopstx_usec_wait (10*1000*1000);
+  ctap_reset_allowed = 0;
 
   while (1)
     {
