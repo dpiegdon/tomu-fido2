@@ -685,6 +685,10 @@ hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len, uint32_t timeout)
 
   if (usb_hid->rx_len <= len)
     {
+      /* A short report must not be completed with what the caller's
+         buffer held before (the previous response, possibly of another
+         channel). */
+      memset (buf, 0, len);
       memcpy (buf, usb_hid->rx_buf, usb_hid->rx_len);
       return usb_hid->rx_len;
     }

@@ -40,7 +40,19 @@ struct state
 /* RAM copy of the current state.  Modify, then call state_save (). */
 extern struct state st;
 
-void state_save (void);
+/* Returns 0 if the record was written and reads back correctly. */
+int state_save (void);
+
+/*
+ * Signature counter.  Flash holds an upper bound (st.ctr) which is moved
+ * CTR_LEASE ahead at a time, so that an assertion normally costs no flash
+ * write; after a power cycle counting resumes from that bound.
+ */
+#define CTR_LEASE 64
+extern uint32_t sign_ctr;       /* last value used */
+/* Advance sign_ctr.  Returns non-zero if the new bound can not be stored;
+   nothing must be signed then. */
+int ctr_next (void);
 
 /*
  * Resident (discoverable) credential.  One slot is a quarter of a page.

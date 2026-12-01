@@ -34,6 +34,9 @@ SECTION = ".flash_storage"
 PAGE_SIZE = 1024
 PIN_RETRIES = 8
 
+# The patched ELF and the image contain the device key in the clear.
+os.umask(0o077)
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--elf", default="build/u2f.elf",
                     help=".elf file to inject keys into")

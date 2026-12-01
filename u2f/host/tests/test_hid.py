@@ -510,11 +510,19 @@ def u2f_pub(reg):
                                                         reg.public_key)
 
 
+def poll(fn, *a, **kw):
+    """U2F hosts poll: the first request is refused and arms the touch."""
+    with pytest.raises(ApduError) as e:
+        fn(*a, **kw)
+    assert e.value.code == 0x6985
+    return fn(*a, **kw)
+
+
 def test_u2f_register_authenticate(sim):
     u = Ctap1(sim.device())
     assert u.get_version() == "U2F_V2"
     chal, app = rand(), h(RP)
-    reg = u.register(chal, app)
+    reg = poll(u.register, chal, app)
     reg.verify(app, chal)               # fido2's check against the cert
     assert reg.certificate == open(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "..", "cert",
@@ -525,7 +533,7 @@ def test_u2f_register_authenticate(sim):
     last = -1
     for _ in range(3):
         chal = rand()
-        s = u.authenticate(chal, app, reg.key_handle)
+        s = poll(u.authenticate, chal, app, reg.key_handle)
         assert s.user_presence & 1
         assert s.counter > last
         last = s.counter
@@ -577,7 +585,7 @@ def test_u2f_key_handle_in_ctap2_and_back(sim):
     dev = sim.device()
     u, ctap = Ctap1(dev), Ctap2(dev)
     app = h(RP)
-    reg = u.register(rand(), app)
+    reg = poll(u.register, rand(), app)
     pub = u2f_pub(reg)
     cdh = rand()
     a = ctap.get_assertion(RP, cdh, allow_list=[
@@ -591,12 +599,12 @@ def test_u2f_key_handle_in_ctap2_and_back(sim):
     cred = att.auth_data.credential_data
     cpub = cose_pub(dict(cred.public_key))
     chal = rand()
-    s = u.authenticate(chal, app, cred.credential_id)
+    s = poll(u.authenticate, chal, app, cred.credential_id)
     verify_sig(cpub, app + bytes([s.user_presence]) +
                struct.pack(">I", s.counter) + chal, s.signature)
     assert s.counter > c1, "one shared, increasing counter"
     # U2F handle for another app id is not a credential for this RP
-    reg2 = u.register(rand(), h("other.example"))
+    reg2 = poll(u.register, rand(), h("other.example"))
     with pytest.raises(CtapError) as e:
         ctap.get_assertion(RP, rand(), allow_list=[
             {"type": "public-key", "id": reg2.key_handle}])
@@ -781,3 +789,28 @@ def test_largest_responses_fit_hid_buffer(sim):
     print("largest GA response", len(resp))
     resp = dev.call(CTAPHID.CBOR, bytes([GNA]))
     assert resp[0] == OK
+
+
+def test_get_next_assertion_is_bound_to_channel(sim):
+    """Another client must not be able to continue a getAssertion."""
+    ctap = Ctap2(sim.device())
+    for uid in (b"a", b"b", b"c"):
+        ctap.make_credential(rand(), {"id": RP}, {"id": uid}, [ES256],
+                             options={"rk": True})
+    a = ctap.get_assertion(RP, rand())
+    assert a.number_of_credentials == 3
+    other = Ctap2(sim.device())                 # second channel
+    with pytest.raises(CtapError) as e:
+        other.get_next_assertion()
+    assert e.value.code == NOT_ALLOWED
+    with pytest.raises(CtapError) as e:         # and the sequence is over
+        ctap.get_next_assertion()
+    assert e.value.code == NOT_ALLOWED
+    # undisturbed, it works
+    a = ctap.get_assertion(RP, rand())
+    ctap.get_next_assertion()
+    # U2F traffic in between ends it as well
+    Ctap1(sim.device()).get_version()
+    with pytest.raises(CtapError) as e:
+        ctap.get_next_assertion()
+    assert e.value.code == NOT_ALLOWED

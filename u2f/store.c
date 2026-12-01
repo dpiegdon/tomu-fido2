@@ -1,8 +1,8 @@
 /*
  * store.c - persistent storage and credential key derivation
  *
- * Flash layout (see u2f.ld), all at the top of the flash and all erased
- * by Toboot whenever the bootloader is entered:
+ * Flash layout (see u2f.ld), all at the top of the flash and all named
+ * in the erase mask Toboot applies when a firmware download starts:
  *
  *   1 page   device key
  *   2 pages  state log (signature counter, PIN hash, PIN retries)
@@ -111,6 +111,7 @@ struct device_key
 #define STATE_PAGE1 (STATE_PAGE0 + STATE_SLOTS)
 
 struct state st;
+uint32_t sign_ctr;
 /* Where the current record lives in flash, NULL if there is none. */
 static const struct state *st_pos;
 
@@ -129,9 +130,12 @@ state_load (void)
         memcpy (&st, p, sizeof (st));
         st_pos = p;
       }
+
+  /* Every value up to the stored bound may have been used. */
+  sign_ctr = st.ctr;
 }
 
-void
+int
 state_save (void)
 {
   const struct state *p = st_pos ? st_pos + 1 : STATE_PAGE0;
@@ -153,6 +157,24 @@ state_save (void)
 
   flash_write ((uintptr_t)p, (const uint8_t *)&st, sizeof (st));
   st_pos = p;
+
+  /* Worn out flash must not go unnoticed: the PIN retry counter and the
+     signature counter depend on this record. */
+  return memcmp (p, &st, sizeof (st)) != 0;
+}
+
+int
+ctr_next (void)
+{
+  if (sign_ctr >= st.ctr)
+    {
+      st.ctr = sign_ctr + CTR_LEASE;
+      if (state_save ())
+        return -1;
+    }
+
+  sign_ctr++;
+  return 0;
 }
 
 /* ------------------------------------------------------------------ */

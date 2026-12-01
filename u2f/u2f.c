@@ -45,6 +45,8 @@
 #include "platform.h"
 #include "ctap2.h"
 
+#include <mcu/efm32.h>
+
 static chopstx_mutex_t mtx;
 static chopstx_cond_t cnd0;
 static chopstx_cond_t cnd1;
@@ -52,6 +54,26 @@ static chopstx_cond_t cnd1;
 uint8_t v;
 uint8_t blink_is_on;
 static uint8_t m;		/* 0..100 */
+
+/*
+ * Tomu has two LEDs, both active low: red on PB7 (the one set_led drives)
+ * and green on PA0.  LED_SELECT says which of them show activity and the
+ * request for a touch: red for U2F, green for FIDO2, both for a reset.
+ */
+#define LED_RED   1
+#define LED_GREEN 2
+uint8_t led_select = LED_RED;
+
+static void
+leds (int on)
+{
+  set_led (on && (led_select & LED_RED));
+
+  if (on && (led_select & LED_GREEN))
+    GPIO->P[0].DOUTCLR = 1 << 0;
+  else
+    GPIO->P[0].DOUTSET = 1 << 0;
+}
 
 static void *
 pwm (void *arg)
@@ -64,7 +86,7 @@ pwm (void *arg)
 
   while (1)
     {
-      set_led ((blink_is_on & v) || user_presence_get ());
+      leds ((blink_is_on & v) || user_presence_get ());
       chopstx_usec_wait (10*1000);
     }
 
@@ -153,14 +175,21 @@ main (int argc, const char *argv[])
   hid = hid_open ();
   u2f_hid_open (hid);
 
-  /* authenticatorReset is only allowed during the first 10 s (counted
-     from here, ~0.2 s after power-up). */
-  chopstx_usec_wait (10*1000*1000);
-  ctap_reset_allowed = 0;
-
   while (1)
     {
+      static uint8_t ticks;
+
       chopstx_usec_wait (500*1000);
+
+      /* authenticatorReset is only allowed during the first 10 s
+         (counted from here, ~0.2 s after power-up). */
+      if (ticks < 20)
+        ticks++;
+      else
+        ctap_reset_allowed = 0;
+
+      if (ctap_next_ttl)
+        ctap_next_ttl--;
     }
 
   random_fini ();

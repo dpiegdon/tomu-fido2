@@ -38,9 +38,10 @@
 #include <mcu/efm32.h>
 
 /*
- * Pages erased by Toboot when the bootloader is entered: all persistent
+ * Pages Toboot erases when a firmware download starts: all persistent
  * storage (device key, state log, resident credentials, see u2f.ld), so
- * that no secret survives a firmware update.  The storage occupies the
+ * that no secret survives a firmware update.  Toboot up to v2.0-rc7 only
+ * does this for a download starting at block 0 (see README, Security).  The storage occupies the
  * last 3 + RK_PAGES of the 64 one-KiB flash pages; bit n of
  * erase_mask_hi stands for page 32 + n.
  */
@@ -81,9 +82,14 @@ const volatile uint32_t *dlw = (volatile uint32_t *) DEBUG_LOCK_WORD;
 static void
 debug_lock_maybe (void)
 {
-  uint8_t zero[] = { 0x0, 0x0, 0x0, 0x0 };
+  /* A word, so that it is aligned as flash_write requires. */
+  static const uint32_t zero = 0;
+
   if (*dlw != 0)
-    flash_write ((uintptr_t) dlw, zero, sizeof (zero));
+    {
+      flash_unlock ();
+      flash_write ((uintptr_t) dlw, (const uint8_t *) &zero, sizeof (zero));
+    }
 }
 #endif
 

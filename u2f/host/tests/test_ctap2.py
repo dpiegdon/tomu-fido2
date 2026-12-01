@@ -311,11 +311,31 @@ def test_gna_state(dev):
     st, r = dev.cbor(GA, ga_params())
     dev.reboot()
     assert dev.cbor(GNA)[0] == NOT_ALLOWED
-    # up=false sequence keeps UP clear on every assertion
-    st, r = dev.cbor(GA, ga_params(up=False))
-    assert AuthenticatorData_flags(r) == 0
-    st, r = dev.cbor(GNA)
+    # Discovery always needs a touch: "up": false is refused outright,
+    # and leaves nothing for getNextAssertion.
+    dev.touch(TIMEOUT)
+    assert dev.cbor(GA, ga_params(up=False))[0] == UNSUPPORTED_OPTION
+    assert dev.cbor(GNA)[0] == NOT_ALLOWED
+    dev.touch(TOUCH)
+
+
+def test_no_secret_without_touch(dev):
+    """hmac-secret output and account lookup are never given silently."""
+    cid, pub, _ = make_ok(dev)
+    rid, rpub, _ = make_ok(dev, rk=True, user=b"r")
+    dev.touch(TIMEOUT)
+    for allow in ([cid], [rid], None):
+        ext, _dec = hmac_ext(dev, [rand()])
+        st, r = dev.cbor(GA, ga_params(allow=allow, ext=ext, up=False))
+        assert st == UNSUPPORTED_OPTION, hex(st)
+    # with "up": true the same request waits for the touch (and gets none)
+    ext, _dec = hmac_ext(dev, [rand()])
+    assert dev.cbor(GA, ga_params(allow=[cid], ext=ext))[0] == \
+        USER_ACTION_TIMEOUT
+    # a plain silent signature for a known credential ID still works
+    st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
     assert st == OK and AuthenticatorData_flags(r) == 0
+    dev.touch(TOUCH)
 
 
 def AuthenticatorData_flags(r):
@@ -370,7 +390,7 @@ def test_rk_store_full(rkdev):
 
 
 def count_rk(d, rp="example.com"):
-    st, r = d.cbor(GA, ga_params(rp=rp, up=False))
+    st, r = d.cbor(GA, ga_params(rp=rp))
     if st == NO_CREDENTIALS:
         return 0
     assert st == OK
@@ -948,3 +968,49 @@ def test_rp_id_long(dev):
     check_mc(r, rp, p[1])
     st, r = dev.cbor(GA, ga_params(rp=rp))
     assert st == OK
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for the security review
+
+P256_P = 2**256 - 2**224 + 2**192 + 2**96 - 1
+
+
+def test_ecdh_rejects_unreduced_coordinates(dev):
+    """(x, y + p) satisfies the curve equation as well; it must not be
+    accepted as a peer key."""
+    x = 0x6916fac45e568b6b9e2e2ecd611b282e5fcc40a3067d601057f879ce5a8a73cc
+    for px, py in ((x, 1 + P256_P), (5 + P256_P,
+                   0x459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc)):
+        key = {1: 2, 3: -25, -1: 1, -2: px.to_bytes(32, "big"),
+               -3: py.to_bytes(32, "big")}
+        st, r = dev.cbor(CPIN, {1: 1, 2: 3, 3: key, 4: rand(16), 5: rand(64)})
+        assert st == 0x02, hex(st)      # refused before any MAC check
+    # the reduced point is a valid key: only the (random) MAC is wrong
+    key = {1: 2, 3: -25, -1: 1, -2: x.to_bytes(32, "big"),
+           -3: (1).to_bytes(32, "big")}
+    st, r = dev.cbor(CPIN, {1: 1, 2: 3, 3: key, 4: rand(16), 5: rand(64)})
+    assert st == 0x33, hex(st)
+
+
+def test_counter_costs_few_flash_writes(dev):
+    """The stored counter is a bound moved 64 ahead at a time, so that
+    assertions, which need no touch with "up": false, do not wear out the
+    flash; and it never goes backwards over a power cycle."""
+    cid, pub, _ = make_ok(dev)
+    dev.touch(TIMEOUT)
+    w0 = dev.state()["writes"]
+    last = 0
+    for i in range(200):
+        st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
+        assert st == OK
+        ctr = int.from_bytes(r[2][33:37], "big")
+        assert ctr == last + 1 or last == 0
+        last = ctr
+    records = (dev.state()["writes"] - w0) / 8      # 8 words per record
+    assert records <= 4, records
+    dev.reboot()
+    st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
+    ctr = int.from_bytes(r[2][33:37], "big")
+    assert last < ctr <= last + 65, (last, ctr)
+    dev.touch(TOUCH)

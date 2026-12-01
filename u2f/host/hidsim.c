@@ -38,6 +38,7 @@
 
 /* Symbols the firmware expects from u2f.c / the linker script */
 uint8_t blink_is_on;
+uint8_t led_select;
 uint8_t __process4_stack_base__[1], __process4_stack_size__[1];
 
 static int sock = -1;

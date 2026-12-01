@@ -180,6 +180,8 @@ struct u2f_hid {
   uint8_t cmd;
   uint8_t seq;
   uint8_t aborted;      /* request superseded by INIT on its channel */
+  uint8_t stalled;      /* frames refused while a message is incomplete */
+  uint32_t cbor_cid;    /* channel of the last CBOR message */
   uint16_t msg_len;
   uint16_t msg_pos;
   /* Request and response must not overlap (ctap2_process). */
@@ -297,9 +299,14 @@ uf2_reset (struct u2f_hid *u2f)
   u2f->cmd = 0;
   u2f->cid = 0;
   u2f->seq = 0;
+  u2f->stalled = 0;
 }
 
 extern uint8_t blink_is_on;
+/* Which LEDs show activity and the touch request (u2f.c). */
+#define LED_RED   1
+#define LED_GREEN 2
+extern uint8_t led_select;
 
 /*
  * Answer the INIT frame in u2f->frame: allocate a channel for a broadcast
@@ -419,10 +426,28 @@ ctap_wait_up (void)
 }
 
 /* Process the complete message in u2f->msg and send the response. */
+/* Overwrite the stack area the request handlers used: it held private
+   keys, shared secrets and the PIN.  Fits the thread's stack, see the
+   depth analysis in u2f.ld. */
+static void __attribute__ ((noinline))
+stack_wipe (void)
+{
+  volatile uint8_t a[2048];
+  unsigned i;
+
+  for (i = 0; i < sizeof (a); i++)
+    a[i] = 0;
+}
+
 static void
 u2f_dispatch (struct u2f_hid *u2f)
 {
   uint32_t resp_len;
+
+  /* authenticatorGetNextAssertion continues a request: only the client
+     which made it may do that, and only right away. */
+  if (u2f->cmd != CTAPHID_CBOR || u2f->cid != u2f->cbor_cid)
+    ctap_next_ttl = 0;
 
   switch (u2f->cmd)
     {
@@ -430,12 +455,17 @@ u2f_dispatch (struct u2f_hid *u2f)
         u2f_send_msg (u2f, u2f->cid, U2FHID_PING, u2f->msg, u2f->msg_len);
         break;
       case U2FHID_MSG:
+        led_select = LED_RED;
         u2f_apdu_command_do (u2f->msg, u2f->msg_len,
                              u2f->resp, sizeof (u2f->resp), &resp_len);
         u2f_send_msg (u2f, u2f->cid, U2FHID_MSG, u2f->resp, resp_len);
         break;
       case CTAPHID_CBOR:
         u2f->aborted = 0;
+        u2f->cbor_cid = u2f->cid;
+        /* Green for FIDO2; both LEDs for the one request which wipes
+           the token. */
+        led_select = u2f->msg[0] == 0x07 ? LED_RED | LED_GREEN : LED_GREEN;
         /* The elliptic curve work takes a second or two on this CPU:
            tell the host right away that we are alive. */
         u2f_send_keepalive (u2f, KEEPALIVE_PROCESSING);
@@ -454,6 +484,7 @@ u2f_dispatch (struct u2f_hid *u2f)
 
   /* Scrub secrets such as a PIN token or hmac-secret output. */
   memset (u2f->resp, 0, sizeof (u2f->resp));
+  stack_wipe ();
 }
 
 static void *
@@ -509,6 +540,14 @@ u2f_hid_main (void *arg)
           u2f->cid != 0 && u2f->frame.cid != u2f->cid)
         {
           u2f_send_error (u2f, u2f->frame.cid, ERR_CHANNEL_BUSY);
+          /* The receive timeout above only fires when the bus is quiet.
+             Do not let an abandoned, incomplete message lock everybody
+             else out for as long as they keep trying. */
+          if (++u2f->stalled >= 30)
+            {
+              u2f_send_error (u2f, u2f->cid, ERR_MSG_TIMEOUT);
+              uf2_reset (u2f);
+            }
           continue;
         }
 

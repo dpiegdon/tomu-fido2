@@ -18,11 +18,17 @@ under the Toboot bootloader.  Touch the pads to confirm user presence.
   same format, so either protocol can use credentials made with the other.
 * CTAPHID: PING, MSG, CBOR, INIT, WINK, CANCEL, KEEPALIVE.
 
-### Limits
+### Behaviour and limits
 
-* Only a touch made after a CTAP2 request arrives counts; the LED blinks
-  while the key waits, for at most 30 s.  U2F uses the older polling
-  scheme: a touch is valid for 10 s.
+* LEDs: green blinks while a FIDO2 request waits for a touch, red for
+  U2F, both together for authenticatorReset.  A colour you did not
+  expect means some other program is talking to the key.
+* Only a touch made after a request arrives counts.  FIDO2 waits up to
+  30 s; U2F hosts poll, and a touch counts once the first poll has been
+  refused.
+* `"up": false` (an assertion without touch) is only honoured for a plain
+  signature over a credential ID the caller supplies.  hmac-secret and
+  the lookup of discoverable credentials always need a touch.
 * No built-in user verification (`uv` option): use a PIN.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
@@ -31,9 +37,59 @@ under the Toboot bootloader.  Touch the pads to confirm user presence.
   user ID up to 64 bytes.
 * 8 PIN retries in total; after 3 wrong PINs in a row the key has to be
   replugged.
-* authenticatorReset is only accepted within 10 s of plugging in the key
+* authenticatorReset must be requested within 10 s of plugging in the key
   and needs a touch.  It erases all credentials, FIDO2 and U2F.
-* One global signature counter for all credentials.
+* One global signature counter for all credentials.  Flash stores an
+  upper bound which moves 64 ahead at a time, so the counter jumps by up
+  to 64 when the key is replugged.
+* authenticatorGetNextAssertion works for 30 s, on the channel that made
+  the request; assertions come in storage order, and only the first one
+  carries an hmac-secret output.
+
+## Security
+
+What the key protects against, and what it does not.  Read this before
+you rely on it.
+
+* **No secure element.**  All secrets are in the microcontroller's flash.
+  Their protection is the debug lock (set on first boot, effective from
+  the next power-up) and the bootloader.  Fault injection and other
+  laboratory attacks were not considered.
+* **Toboot does not protect the keys by itself.**  The firmware asks
+  Toboot to erase the storage pages before new firmware is written, but
+  released Toboot versions (up to v2.0-rc7 at least) only do that for a
+  download which starts at block 0.  A download starting at any other
+  block writes that flash page directly: somebody with a few minutes of
+  physical access can short the pads to enter Toboot and then clear the
+  PIN, or plant code which reads the device key.  Use a Toboot with that
+  hole fixed.  Without one, treat physical access to the key as access to
+  its secrets.
+* **A touch is not bound to a request.**  The key has no display.  A
+  program on your computer that sends its own request first gets the
+  touch you meant for another one.  The LED colour is the only hint.
+* **Without a PIN, holding the key is enough** to use every credential
+  on it.
+* **A PIN does not protect everything.**  Credentials whose ID the caller
+  knows (all non-discoverable ones, and U2F) can be used with a touch and
+  without the PIN, as CTAP 2.0 specifies; so can hmac-secret, which then
+  yields the "no user verification" secret.  A PIN token is valid for all
+  relying parties until the key is unplugged.
+* **Randomness** comes from ADC noise (NeuG).  Its quality on this chip
+  has not been measured, and its health tests would not notice a dead
+  noise source.  Signature nonces are additionally derived from the
+  private key and the message, so signing does not depend on it; the
+  device key generated on first boot does.  Inject a key generated on
+  your computer if that worries you.
+* The U2F attestation key is generated per build and is the same in every
+  key flashed from that build.  The AAGUID is fixed.
+
+## Testing
+
+* `host/`: the protocol code built for the PC with an emulated flash,
+  driven by python-fido2.  `make test` in `host/` (needs python3 with
+  fido2, cryptography and pytest).
+* `hwtest.py`: guided test of all features on a real key.  It tells you
+  when to touch and when to replug.  **It resets the key.**
 
 ## Building
 
@@ -74,12 +130,14 @@ With Toboot installed:
 dfu-util -v -d 1209:70b1 -D build/u2f.bin
 ```
 
-**Warning:** entering Toboot erases all of the key's storage: the device
-key, the signature counter, the PIN and the resident credentials.  Every
-credential made with the key stops working, unless you injected the
-device key (see below).  This also applies when you flash this firmware
-over the old U2F-only firmware: its existing U2F registrations are lost,
-unless its key had been injected and you inject the same key again.
+**Warning:** flashing erases all of the key's storage: the device key,
+the signature counter, the PIN and the resident credentials (Toboot does
+this when the download starts, on behalf of the installed firmware).
+Every credential made with the key stops working, unless you injected
+the device key (see below).  This also applies when you flash this
+firmware over the old U2F-only firmware: its existing U2F registrations
+are lost, unless its key had been injected and you inject the same key
+again.
 
 ### udev rule
 
@@ -109,18 +167,26 @@ This patches the `.flash_storage` section of `build/u2f.elf` and writes
 sets the signature counter: use a value above the current one (shown e.g.
 by the webauthn.io or Yubico demo sites), as relying parties may reject
 a counter that goes backwards.  The PIN and resident credentials are not
-preserved.  Anyone with `key.der` can use all your credentials.
+preserved.
+
+Anyone with `key.der` can use all your credentials.  So can anyone with
+the patched `build/u2f.elf` and `build/u2f.bin`, which contain the key in
+the clear (they are written readable for you only): delete them after
+flashing.
 
 ## Internals
 
 * Flash: Toboot occupies the first 16 KiB.  Storage is at the top of the
   flash: 1 page device key, 2 pages state log (counter, PIN hash,
   retries), `RK_PAGES` pages of resident credentials, 1 KiB each.  Toboot's
-  `erase_mask_hi` (`platform.c`) covers exactly these pages.
-* RAM: the CTAPHID thread has a 2496-byte stack; its computed worst case
-  (GetAssertion: ECDSA signing, hmac-secret ECDH) is 2196 bytes plus a
-  36-byte exception frame.  Request and response buffers are 1025 and
-  576 bytes.  Stack sizes and depths are listed in `u2f.ld`.
+  `erase_mask_hi` (`platform.c`) covers exactly these pages.  State
+  records are verified after writing; if the flash wears out, PIN
+  attempts and signatures are refused rather than left uncounted.
+* RAM: the CTAPHID thread has a 2560-byte stack; its computed worst case
+  is about 2100 bytes plus a 36-byte exception frame.  The used part is
+  wiped after every request.  Request and response buffers are 1025 and
+  576 bytes.  Stack sizes and depths are listed in `u2f.ld`; RAM is
+  full, so anything that needs more stack has to take it from somewhere.
 
 ## License
 

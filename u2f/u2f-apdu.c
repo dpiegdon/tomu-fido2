@@ -194,6 +194,32 @@ auth_req_hash (const U2F_AUTHENTICATE_REQ *req,
   sha256_finish (&ctx, hash);
 }
 
+/*
+ * U2F has no way to wait: the host polls until the user has touched the
+ * device.  Only a touch made after the first refused request counts, so
+ * that a stray earlier touch can not be picked up by whatever asks next.
+ */
+static uint8_t touch_armed;
+
+static int
+u2f_touched (void)
+{
+  if (touch_armed && user_presence_get ())
+    {
+      touch_armed = 0;
+      user_presence_reset ();
+      return 1;
+    }
+
+  if (!touch_armed)
+    {
+      touch_armed = 1;
+      user_presence_reset ();
+    }
+
+  return 0;
+}
+
 /* Sign an assertion with PRIVATE (already recovered from the key
    handle).  The counter is incremented and saved before it is signed. */
 static int
@@ -204,9 +230,9 @@ u2f_authenticate (const U2F_AUTHENTICATE_REQ *req,
   uint32_t ctr;
   int sig_len;
 
-  st.ctr++;
-  state_save ();
-  ctr = st.ctr;
+  if (ctr_next ())
+    return -1;
+  ctr = sign_ctr;
 
   resp->flags = U2F_AUTH_FLAG_TUP;
   resp->ctr[0] = ctr >> 24 & 0xff;
@@ -262,7 +288,7 @@ u2f_apdu_dispatch (const uint8_t *apdu, uint32_t len,
         return U2F_SW_WRONG_LENGTH;
       if (resp_max < sizeof (U2F_REGISTER_RESP))
         return U2F_SW_WRONG_DATA;
-      if (!user_presence_get ())
+      if (!u2f_touched ())
         return U2F_SW_CONDITIONS_NOT_SATISFIED;
       ret = u2f_register ((const U2F_REGISTER_REQ *) DATA (apdu),
                           (U2F_REGISTER_RESP *) resp);
@@ -285,7 +311,7 @@ u2f_apdu_dispatch (const uint8_t *apdu, uint32_t len,
         if (cred_recover (req->appId, req->keyHandle, req->keyHandleLen,
                           private))
           ret = U2F_SW_WRONG_DATA;
-        else if (P1 (apdu) == U2F_AUTH_CHECK_ONLY || !user_presence_get ())
+        else if (P1 (apdu) == U2F_AUTH_CHECK_ONLY || !u2f_touched ())
           ret = U2F_SW_CONDITIONS_NOT_SATISFIED;
         else
           {

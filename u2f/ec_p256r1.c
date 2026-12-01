@@ -29,6 +29,7 @@
 #include "jpc-ac_p256r1.h"
 #include "mod.h"
 #include "ec_p256r1.h"
+#include "store.h"              /* hmac2 */
 
 #define FIELD p256r1
 #define COEFFICIENT_A_IS_MINUS_3 1

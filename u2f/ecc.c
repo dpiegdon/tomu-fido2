@@ -251,6 +251,12 @@ FUNC(compute_kP) (ac *X, const bn256 *K, const ac *P)
   if (point_is_on_the_curve (P) < 0)
     return -1;
 
+  /* The curve equation also holds for x + p and y + p, but the point
+     arithmetic below assumes reduced coordinates. */
+  if (bn256_sub (K_dash, P->x, P256R1) == 0
+      || bn256_sub (K_dash, P->y, P256R1) == 0)
+    return -1;
+
   if (bn256_sub (K_dash, K, N) == 0)	/* >= N, it's too big.  */
     return -1;
 
@@ -337,6 +343,14 @@ FUNC(ecdsa) (bn256 *r, bn256 *s, const bn256 *z, const bn256 *d)
       do
 	{
 	  bn256_random (k);
+	  /*
+	   * Hedge against a weak random number generator: mix the private
+	   * key and the message into the nonce.  With good randomness the
+	   * result is as random as before; without it, the nonce is still
+	   * secret and different for every message.
+	   */
+	  hmac2 ((const uint8_t *)d, (const uint8_t *)k, sizeof (bn256),
+		 (const uint8_t *)z, sizeof (bn256), (uint8_t *)k);
 	  if (bn256_add_uint (k, k, 1))
 	    continue;
 	  if (bn256_sub (tmp_k, k, N) == 0)	/* >= N, it's too big.  */

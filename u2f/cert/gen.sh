@@ -18,4 +18,5 @@ openssl x509 -outform der -in attestation.pem -out attestation.der
 openssl ec -in attestation_key.pem -outform der -out attestation_key.der
 
 # generate C code
-python3 dump-der.py > certificates.c
+# certificates.c contains the attestation private key
+(umask 077 && python3 dump-der.py > certificates.c)

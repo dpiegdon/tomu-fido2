@@ -131,6 +131,10 @@ static struct
 
 uint8_t ctap_reset_allowed = 1;
 
+/* authenticatorGetNextAssertion is honoured for 30 s. */
+#define NEXT_TTL 60
+uint8_t ctap_next_ttl;
+
 #define TRY(x) do { if (x) return CTAP2_ERR_CBOR_UNEXPECTED_TYPE; } while (0)
 
 /* ------------------------------------------------------------------ */
@@ -506,9 +510,11 @@ verify_pin (const uint8_t *shared, const uint8_t *pin_hash_enc)
   if (pin_fails >= 3)
     return CTAP2_ERR_PIN_AUTH_BLOCKED;
 
-  /* Count the attempt before looking at it. */
+  /* Count the attempt before looking at it.  If that can not be
+     recorded, no attempt is granted. */
   st.retries--;
-  state_save ();
+  if (state_save ())
+    return CTAP2_ERR_PIN_BLOCKED;
 
   memcpy (buf, pin_hash_enc, sizeof (buf));
   aes256_cbc (shared, buf, sizeof (buf), 1);
@@ -555,7 +561,8 @@ set_new_pin (const uint8_t *shared, const uint8_t *new_pin_enc)
   memcpy (st.pin_hash, hash, PIN_HASH_SIZE);
   st.pin_set = 1;
   st.retries = PIN_RETRIES;
-  state_save ();
+  if (state_save ())
+    return CTAP1_ERR_OTHER;
 
   /* Tokens handed out for the old PIN die here. */
   rng (pin_token, sizeof (pin_token));
@@ -700,10 +707,10 @@ put_auth_data_head (struct cbw *w, const uint8_t *rp_id_hash, uint8_t flags)
   uint8_t buf[5];
 
   buf[0] = flags;
-  buf[1] = st.ctr >> 24;
-  buf[2] = st.ctr >> 16;
-  buf[3] = st.ctr >> 8;
-  buf[4] = st.ctr;
+  buf[1] = sign_ctr >> 24;
+  buf[2] = sign_ctr >> 16;
+  buf[3] = sign_ctr >> 8;
+  buf[4] = sign_ctr;
 
   cbw_raw (w, rp_id_hash, HASH_SIZE);
   cbw_raw (w, buf, sizeof (buf));
@@ -880,9 +887,9 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   if (cred_recover (rp_id_hash, cred_id, CRED_ID_SIZE, priv))
     return CTAP2_ERR_NO_CREDENTIALS;
 
-  /* Make the counter value durable before it is signed. */
-  st.ctr++;
-  state_save ();
+  /* The counter bound is durable before a value is signed. */
+  if (ctr_next ())
+    return CTAP1_ERR_OTHER;
 
   cbw_head (w, CBOR_MAP, 3 + (rk != NULL) + (count > 1));
 
@@ -981,6 +988,16 @@ get_assertion (const struct req *r, struct cbw *w)
   if (r->flags & F_UV)
     return CTAP2_ERR_UNSUPPORTED_OPTION;
 
+  /*
+   * "up": false asks for an assertion without a touch.  That is only
+   * granted for a plain signature over a credential ID the caller
+   * already knows.  It never yields an hmac-secret output and never
+   * looks up discoverable credentials: both would hand secrets or
+   * account identifiers to any program that can talk to the token.
+   */
+  if (!(r->flags & F_UP) && (r->flags & (F_HMAC | F_LIST)) != F_LIST)
+    return CTAP2_ERR_UNSUPPORTED_OPTION;
+
   err = check_pin_auth (r, &flags);
   if (err)
     return err;
@@ -1028,6 +1045,7 @@ get_assertion (const struct req *r, struct cbw *w)
     {
       ga_next.rk = rk;
       ga_next.left = count - 1;
+      ctap_next_ttl = NEXT_TTL;
       ga_next.flags = flags & ~AD_ED;
       memcpy (ga_next.cdh, r->cdh, HASH_SIZE);
     }
@@ -1041,7 +1059,7 @@ get_next_assertion (struct cbw *w)
 {
   const struct rk *rk;
 
-  if (!ga_next.left)
+  if (!ga_next.left || !ctap_next_ttl)
     return CTAP2_ERR_NOT_ALLOWED;
 
   rk = rk_find (ga_next.rk, ga_next.rk->rp_id_hash);
