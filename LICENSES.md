@@ -1,15 +1,26 @@
 # Licensing
 
-The firmware as a whole is free software under the **GNU General Public
-License, version 3 or (at your option) any later version**
-(GPL-3.0-or-later).  The full text is in [COPYING](COPYING).
+## In short
 
-It is assembled from several projects.  All of their licenses allow
-distribution of the combination under GPL-3.0-or-later; what differs is
-the copyright holders and one additional permission that applies to only
-part of the tree.  This file records what was found in each file's own
-notice.  It is a summary made in good faith, not legal advice; the
-notices in the files are authoritative.
+* **tomu-fido2 is licensed under the GNU General Public License, version
+  3 or (at your option) any later version** (SPDX: `GPL-3.0-or-later`).
+  The full text is in [COPYING](COPYING).
+* **This is the only license the firmware as a whole can have.**  It
+  contains the elliptic curve arithmetic and the random number generator
+  of Gnuk and the Chopstx thread library, which are available under
+  GPL-3.0-or-later and nothing else.  Whoever distributes the firmware,
+  in source or as an image, must do so under the GPL, version 3 or a
+  later one.
+* The parts written for tomu-fido2 (see the last row of the table) are
+  under GPL-3.0-or-later as well.  Their copyright holder could offer
+  those files alone under further terms; that would not change the
+  license of the firmware.
+
+The firmware is assembled from several projects.  What differs between
+its parts is the copyright holders and one additional permission that
+covers only some of them.  This file records what each file's own notice
+says.  It is a summary made in good faith, not legal advice; the notices
+in the files are authoritative.
 
 ## By origin
 
@@ -18,23 +29,24 @@ notices in the files are authoritative.
 | `chopstx.c`, `chopstx.h`, `chopstx-cortex-m.[ch]`, `entry.c`, `eventflag.[ch]`, `sys.h`, `adc.h`, `usb_lld.h`, `usb_lld_driver.h`, `rules.mk` | [Chopstx](https://git.gniibe.org/cgit/chopstx/chopstx.git) 1.4 | Flying Stone Technology / NIIBE Yutaka and the contributors in [AUTHORS](AUTHORS) | GPL-3.0-or-later **with** the additional permission in [EXCEPTION](EXCEPTION) |
 | `mcu/*-efm32.[ch]`, `board/board-tomu.h` | EFM32 port of Chopstx (im-tomu) | Sergei Glushchenko | GPL-3.0-or-later with the same additional permission |
 | `mcu/efm32.h` | Silicon Labs register definitions, modified | Silicon Laboratories, Inc.; Sergei Glushchenko | zlib-style permissive notice (Silicon Labs) for the original, GPL-3.0-or-later with the additional permission for the modifications |
-| `u2f/u2f.c`, `u2f/u2f-hid.c`, `u2f/u2f-apdu.c`, `u2f/usb-hid.c`, `u2f/csn.c`, `u2f/hmac.c`, `u2f/platform.c` and their headers, `u2f/u2f.ld`, `u2f/Makefile`, `u2f/cert/`, `u2f/inject_key.py` | U2F firmware for Tomu (im-tomu/chopstx, branch `efm32`), modified here | Sergei Glushchenko; Sean Cross (`platform.c`); the authors of this fork for the changes | GPL-3.0-or-later with the additional permission |
-| `u2f/bn.[ch]`, `u2f/mod.[ch]`, `u2f/modp256r1.[ch]`, `u2f/jpc.c`, `u2f/jpc_p256r1.c`, `u2f/jpc-ac_p256r1.h`, `u2f/ecc.c`, `u2f/ec_p256r1.[ch]`, `u2f/call-ec.c`, `u2f/call-ec_p256r1.c`, `u2f/affine.h`, `u2f/field-group-select.h`, `u2f/neug.[ch]`, `u2f/random.[ch]` | [Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG, some modified here | Free Software Initiative of Japan / NIIBE Yutaka | GPL-3.0-or-later, **without** the additional permission |
-| `u2f/sha256.[ch]` | Brian Gladman's SHA-2, as adapted in Gnuk, compression function rewritten here | Dr Brian Gladman | His BSD-style terms, or alternatively the GPL; used here under the GPL.  The notice in the file must be kept. |
-| `u2f/bn-thumb1.h` | U2F firmware for Tomu | Sergei Glushchenko (as part of that firmware) | No notice of its own.  Its comment says parts are generated from or copied from TomsFastMath (public domain) and that the multiply-accumulate macro follows a published paper.  Distributed here under the license of the firmware it came with, GPL-3.0-or-later. |
-| `u2f/toboot.h` | [Toboot](https://github.com/im-tomu/toboot) `toboot-api.h` | Sean Cross | No notice in this copy.  Upstream now distributes the file under Apache-2.0 (Toboot as a whole under GPL-3.0), which is compatible with GPL-3.0-or-later. |
-| `u2f/ctap2.[ch]`, `u2f/store.[ch]`, `u2f/cbor.[ch]`, `u2f/aes.[ch]`, `u2f/hwtest.py`, `u2f/host/` | Written for this fork | The authors of this fork | GPL-3.0-or-later |
+| `firmware/u2f.c`, `firmware/u2f-hid.c`, `firmware/u2f-apdu.c`, `firmware/usb-hid.c`, `firmware/csn.c`, `firmware/hmac.c`, `firmware/platform.c` and their headers, `firmware/tomu-fido2.ld`, `firmware/Makefile`, `firmware/cert/`, `firmware/inject_key.py` | U2F firmware for Tomu (im-tomu/chopstx, branch `efm32`), modified here | Sergei Glushchenko; Sean Cross (`platform.c`); David Piegdon for the changes, which are marked in each file | GPL-3.0-or-later with the additional permission |
+| `firmware/bn.[ch]`, `firmware/mod.[ch]`, `firmware/modp256r1.[ch]`, `firmware/jpc.c`, `firmware/jpc_p256r1.c`, `firmware/jpc-ac_p256r1.h`, `firmware/ecc.c`, `firmware/ec_p256r1.[ch]`, `firmware/call-ec.c`, `firmware/call-ec_p256r1.c`, `firmware/affine.h`, `firmware/field-group-select.h`, `firmware/neug.[ch]`, `firmware/random.[ch]` | [Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG, some modified here | Free Software Initiative of Japan / NIIBE Yutaka | GPL-3.0-or-later, **without** the additional permission |
+| `firmware/sha256.[ch]` | Brian Gladman's SHA-2, as adapted in Gnuk, compression function rewritten here | Dr Brian Gladman | His BSD-style terms, or alternatively the GPL; used here under the GPL.  The notice in the file must be kept. |
+| `firmware/bn-thumb1.h` | U2F firmware for Tomu | Sergei Glushchenko (as part of that firmware) | No notice of its own.  Its comment says parts are generated from or copied from TomsFastMath (public domain) and that the multiply-accumulate macro follows a published paper.  Distributed here under the license of the firmware it came with, GPL-3.0-or-later. |
+| `firmware/toboot.h` | [Toboot](https://github.com/im-tomu/toboot) `toboot-api.h` | Sean Cross | No notice in this copy.  Upstream now distributes the file under Apache-2.0 (Toboot as a whole under GPL-3.0), which is compatible with GPL-3.0-or-later. |
+| `firmware/ctap2.[ch]`, `firmware/store.[ch]`, `firmware/cbor.[ch]`, `firmware/aes.[ch]`, `firmware/hwtest.py`, `firmware/host/` | Written for tomu-fido2 | David Piegdon | GPL-3.0-or-later |
 
 Files that carry no notice (most headers, build files) are covered by the
 license of the project they came from, as listed above.
 
-`u2f/aes.c` is an original implementation of AES (FIPS 197); the S-box is
+`firmware/aes.c` is an original implementation of AES (FIPS 197); the S-box is
 part of the standard.
 
 ## Consequences for distribution
 
 * **Source**: distribute under GPL-3.0-or-later, keep every existing
-  notice.
+  notice, and mark files you change as changed, with a date (GPL
+  section 5).
 * **Binaries** (a firmware image, a key with the firmware on it): the
   additional permission in `EXCEPTION` lets a *Chopstx* binary be passed
   on without a copy of the GPL.  The firmware also contains Gnuk code,
@@ -43,7 +55,7 @@ part of the standard.
   the license text and either the corresponding source or a written offer
   for it.
 * The U2F attestation certificate and key are generated by
-  `u2f/cert/gen.sh` at build time and are not part of the source.
+  `firmware/cert/gen.sh` at build time and are not part of the source.
 
 ## Not covered by the license
 
