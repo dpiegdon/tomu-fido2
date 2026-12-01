@@ -814,3 +814,22 @@ def test_get_next_assertion_is_bound_to_channel(sim):
     with pytest.raises(CtapError) as e:
         ctap.get_next_assertion()
     assert e.value.code == NOT_ALLOWED
+
+
+def test_u2f_touch_request_is_forgotten_when_polling_stops(sim):
+    """A request for a touch which the host gave up does not stay armed:
+    a later touch is not handed to whoever asks next."""
+    u = Ctap1(sim.device())
+    app = h(RP)
+    sim.touch_never()
+    with pytest.raises(ApduError) as e:
+        u.register(rand(), app)         # arms, is then abandoned
+    assert e.value.code == 0x6985
+    time.sleep(0.8)                     # host stops polling
+    sim.touch_always()                  # stray touch, already latched
+    with pytest.raises(ApduError) as e:
+        u.register(rand(), app)
+    assert e.value.code == 0x6985, "stray touch was accepted"
+    chal = rand()
+    reg = u.register(chal, app)         # the host polls again: now it counts
+    reg.verify(app, chal)

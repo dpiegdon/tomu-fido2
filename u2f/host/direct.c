@@ -425,6 +425,10 @@ main (int argc, char **argv)
           ctap_reset_allowed = data[0];
           reply (0, NULL, 0);
           break;
+        case 'W':
+          host_flash_worn = data[0];
+          reply (0, NULL, 0);
+          break;
         case 'M':
           memcpy (&resp_max, data, 4);
           reply (0, NULL, 0);

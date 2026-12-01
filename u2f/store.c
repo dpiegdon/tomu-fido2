@@ -160,7 +160,17 @@ state_save (void)
 
   /* Worn out flash must not go unnoticed: the PIN retry counter and the
      signature counter depend on this record. */
-  return memcmp (p, &st, sizeof (st)) != 0;
+  if (memcmp (p, &st, sizeof (st)) == 0)
+    return 0;
+
+  /*
+   * The record did not take.  Go back to what flash really holds, so
+   * that nothing in RAM (a counter bound, a new PIN, a retry count) is
+   * acted on without being stored; the caller refuses the operation.
+   * This also points st_pos at the last good record again.
+   */
+  state_load ();
+  return -1;
 }
 
 int
@@ -168,7 +178,12 @@ ctr_next (void)
 {
   if (sign_ctr >= st.ctr)
     {
-      st.ctr = sign_ctr + CTR_LEASE;
+      /* The counter never wraps: at the end of its range the key stops
+         signing. */
+      if (sign_ctr == 0xffffffff)
+        return -1;
+      st.ctr = sign_ctr < 0xffffffff - CTR_LEASE
+               ? sign_ctr + CTR_LEASE : 0xffffffff;
       if (state_save ())
         return -1;
     }

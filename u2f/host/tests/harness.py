@@ -127,6 +127,10 @@ class Direct:
     def reset_allowed(self, v):
         self._op(b"A", bytes([v]))
 
+    def worn(self, v):
+        """Worn out flash: programming silently has no effect."""
+        self._op(b"W", bytes([v]))
+
     def resp_max(self, n):
         self._op(b"M", struct.pack("<I", n))
 

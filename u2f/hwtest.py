@@ -13,7 +13,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 12 touches, 3 replugs.
+Takes about five minutes: 13 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in host/
                                 (developers; needs "make" in host/ first)
@@ -109,7 +109,7 @@ class RealEnv:
         time.sleep(1.5)
 
     def close_reset_window(self):
-        left = 12 - (time.monotonic() - self.power_up)
+        left = 20 - (time.monotonic() - self.power_up)
         if left > 0:
             say("    waiting %d s for the reset window to close, "
                 "do not touch ..." % left)
@@ -391,8 +391,10 @@ def t_cancel(k, S):
             seen.append(status)
             if status == 2:
                 ev.set()                # host gives up: sends CTAPHID_CANCEL
+        # Not a passkey: should the key be touched after all, nothing
+        # is stored that would confuse the following steps.
         expect_error(E_CANCEL, k.ctap.make_credential, rand(), {"id": RP},
-                     {"id": b"cancel"}, ES256, options={"rk": True},
+                     {"id": b"cancel"}, ES256,
                      event=ev, on_keepalive=ka)
         assert 2 in seen, "no 'touch needed' keepalive seen"
     finally:
@@ -436,6 +438,7 @@ def t_resident_hmac(k, S):
 
 def t_pin_set(k, S):
     k.pin.set_pin(PIN1)
+    S["pin"] = PIN1
     assert k.info().options.get("clientPin") is True
     expect_error(E_PIN_INVALID, k.pin.get_pin_token, "9999")
     assert k.retries() == 7
@@ -469,6 +472,7 @@ def t_pin_use(k, S):
 
 def t_pin_change_block(k, S):
     k.pin.change_pin(PIN1, PIN2)
+    S["pin"] = PIN2
     cdh = rand()
     expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, RP, cdh,
                  **k.pin_auth(S["token"], cdh))    # token of the old PIN
@@ -502,13 +506,28 @@ def t_persistence(k, S):
 
 def t_reset_window(k, S):
     k.env.close_reset_window()
-    expect_error(E_NOT_ALLOWED, k.ctap.reset)
+    ev = threading.Event()
+
+    def ka(status):
+        # The key must refuse at once.  If it waits for a touch instead,
+        # give up before anybody touches it: that would wipe the key.
+        if status == 2:
+            ev.set()
+    try:
+        k.ctap.reset(event=ev, on_keepalive=ka)
+    except CtapError as e:
+        assert int(e.code) == E_NOT_ALLOWED, \
+            "reset was not refused (error 0x%02x)" % int(e.code)
+    else:
+        raise AssertionError("reset was carried out")
     assert k.info().options.get("clientPin") is True
 
 
 def t_reset_final(k, S):
     k.replug("for the final reset")
     k.ctap.reset(on_keepalive=k.ka("confirm RESET", "red and green LEDs blink"))
+    S.pop("pin", None)
+    S["wiped"] = True
     assert k.info().options.get("clientPin") is False
     assert k.retries() == 8
     expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand())
@@ -556,16 +575,19 @@ def main():
     k = Key(env)
     S = {}
     results = []
-    for n, (name, fn) in enumerate(STEPS, 1):
-        say("\n[%2d/%d] %s" % (n, len(STEPS), name))
-        try:
-            fn(k, S)
-            results.append((name, None))
-            say("        PASS")
-        except Exception as e:          # keep going: later steps may still tell
-            msg = "%s: %s" % (type(e).__name__, e)
-            results.append((name, msg))
-            say("        FAIL  %s" % msg)
+    try:
+        for n, (name, fn) in enumerate(STEPS, 1):
+            say("\n[%2d/%d] %s" % (n, len(STEPS), name))
+            try:
+                fn(k, S)
+                results.append((name, None))
+                say("        PASS")
+            except Exception as e:      # keep going: later steps may still tell
+                msg = "%s: %s" % (type(e).__name__, e)
+                results.append((name, msg))
+                say("        FAIL  %s" % msg)
+    except KeyboardInterrupt:
+        say("\ninterrupted")
 
     say("\n" + "=" * 64)
     failed = [r for r in results if r[1]]
@@ -574,13 +596,21 @@ def main():
         if msg:
             say("        %s" % msg)
     say("=" * 64)
-    say("%d of %d passed on the %s" % (len(results) - len(failed),
-                                        len(results), env.name))
+    say("%d of %d steps passed on the %s (%d not run)"
+        % (len(results) - len(failed), len(STEPS), env.name,
+           len(STEPS) - len(results)))
     if not args.sim:
-        say("The key is left reset: no PIN, no credentials.")
+        if S.get("wiped"):
+            say("The key is left reset: no PIN, no credentials.")
+        else:
+            say("The key was NOT reset at the end and holds test credentials.")
+            if S.get("pin"):
+                say("Its PIN is %r." % S["pin"])
+            say("To clean up: replug it and run 'fido2-token -R <device>' "
+                "within 10 s, or run this test again.")
     if args.sim:
         env.sim.stop()
-    return 1 if failed else 0
+    return 1 if failed or len(results) < len(STEPS) else 0
 
 
 if __name__ == "__main__":

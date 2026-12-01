@@ -61,10 +61,11 @@ uint8_t ctap_wait_up (void);
 extern uint8_t ctap_reset_allowed;
 
 /*
- * Lifetime of the authenticatorGetNextAssertion state in half seconds.
- * Counted down by the main thread; the transport clears it when anything
- * but a CBOR message on the same channel arrives, so that one client can
- * not continue another client's request.
+ * Lifetime of the authenticatorGetNextAssertion state in half seconds,
+ * counted down by the main thread.  The transport also clears it when it
+ * dispatches anything but a CBOR message on the same channel.  That keeps
+ * well-behaved clients apart; it is no protection against a hostile one,
+ * which can simply use the other channel's ID.
  */
 extern uint8_t ctap_next_ttl;
 

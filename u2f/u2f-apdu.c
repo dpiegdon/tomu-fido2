@@ -196,8 +196,9 @@ auth_req_hash (const U2F_AUTHENTICATE_REQ *req,
 
 /*
  * U2F has no way to wait: the host polls until the user has touched the
- * device.  Only a touch made after the first refused request counts, so
- * that a stray earlier touch can not be picked up by whatever asks next.
+ * device.  Only a touch made after a refused request counts, and only
+ * while the host keeps polling, so that a stray touch is not picked up by
+ * whatever asks next.
  */
 static uint8_t touch_armed;
 
@@ -218,6 +219,14 @@ u2f_touched (void)
     }
 
   return 0;
+}
+
+/* Called when the host has been quiet for a while: whatever request armed
+   the touch has been given up, a later touch does not belong to it. */
+void
+u2f_disarm (void)
+{
+  touch_armed = 0;
 }
 
 /* Sign an assertion with PRIVATE (already recovered from the key

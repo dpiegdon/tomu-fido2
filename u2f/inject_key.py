@@ -48,8 +48,9 @@ parser.add_argument("--objcopy", default="arm-none-eabi-objcopy")
 parser.add_argument("--nm", default="arm-none-eabi-nm")
 args = parser.parse_args()
 
-if not 0 <= args.ctr < 2**32:
-    sys.exit("--ctr must fit in 32 bits")
+# The counter never wraps; leave room for the key's lifetime.
+if not 0 <= args.ctr < 2**31:
+    sys.exit("--ctr must be below 2**31")
 
 # load the key
 if args.key:
@@ -118,6 +119,9 @@ try:
     # generate binary for bootloader
     subprocess.check_call([args.objcopy, "-O", "binary",
                            args.elf, fname + ".bin"])
+    # objcopy keeps the mode of a file it updates in place
+    os.chmod(args.elf, 0o600)
+    os.chmod(fname + ".bin", 0o600)
 finally:
     os.unlink(tmp)
 

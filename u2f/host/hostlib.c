@@ -252,11 +252,16 @@ flash_erase_page (uintptr_t addr)
   return 0;
 }
 
+int host_flash_worn;
+
 int
 flash_write (uintptr_t dst, const uint8_t *src, size_t len)
 {
   size_t off = flash_off (dst, len);
   size_t i;
+
+  if (host_flash_worn)
+    return 0;
 
   if (dst % 4)
     DIE ("write to unaligned address %#lx", (unsigned long)dst);

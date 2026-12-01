@@ -19,4 +19,8 @@ int
 u2f_apdu_command_do (const uint8_t *apdu, uint32_t len,
                      uint8_t *resp, uint32_t resp_max, uint32_t *resp_len);
 
+/* The host has stopped polling: forget a pending request for a touch. */
+void
+u2f_disarm (void);
+
 #endif

@@ -427,12 +427,13 @@ ctap_wait_up (void)
 
 /* Process the complete message in u2f->msg and send the response. */
 /* Overwrite the stack area the request handlers used: it held private
-   keys, shared secrets and the PIN.  Fits the thread's stack, see the
-   depth analysis in u2f.ld. */
+   keys, shared secrets and the PIN.  The deepest handler path reaches
+   about 2050 bytes below this point (plus an exception frame); the
+   thread's stack has room for this array, see u2f.ld. */
 static void __attribute__ ((noinline))
 stack_wipe (void)
 {
-  volatile uint8_t a[2048];
+  volatile uint8_t a[2144];
   unsigned i;
 
   for (i = 0; i < sizeof (a); i++)
@@ -510,7 +511,11 @@ u2f_hid_main (void *arg)
         }
 
       if (err == -1)
-        continue;
+        {
+          /* Half a second without a frame: no U2F host is polling. */
+          u2f_disarm ();
+          continue;
+        }
 
       blink_is_on = 1;
 

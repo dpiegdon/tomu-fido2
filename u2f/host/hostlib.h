@@ -25,6 +25,8 @@ extern long host_fail_after;
 extern int host_fail_mode;
 extern jmp_buf *host_fail_jmp;
 extern unsigned long host_n_writes, host_n_erases;
+/* Worn out flash: programming silently has no effect. */
+extern int host_flash_worn;
 
 /* Pseudo-random bytes from /dev/urandom (or a seeded PRNG for
    reproducible fuzzing when host_rng_seed() was called). */

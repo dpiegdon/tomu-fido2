@@ -351,6 +351,9 @@ FUNC(ecdsa) (bn256 *r, bn256 *s, const bn256 *z, const bn256 *d)
 	   */
 	  hmac2 ((const uint8_t *)d, (const uint8_t *)k, sizeof (bn256),
 		 (const uint8_t *)z, sizeof (bn256), (uint8_t *)k);
+	  /* "continue" goes to the loop condition, which tests R: make
+	     sure a rejected nonce is retried.  */
+	  memset (r, 0, sizeof (bn256));
 	  if (bn256_add_uint (k, k, 1))
 	    continue;
 	  if (bn256_sub (tmp_k, k, N) == 0)	/* >= N, it's too big.  */

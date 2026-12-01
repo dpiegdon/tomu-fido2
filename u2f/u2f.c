@@ -175,6 +175,14 @@ main (int argc, const char *argv[])
   hid = hid_open ();
   u2f_hid_open (hid);
 
+  /*
+   * From here on this thread only keeps time.  Run it above the CTAPHID
+   * thread, which computes for seconds at a stretch: the ticks stay
+   * regular, and its updates of the shared bytes can not be interleaved
+   * with that thread's.
+   */
+  chopstx_setpriority (5);
+
   while (1)
     {
       static uint8_t ticks;

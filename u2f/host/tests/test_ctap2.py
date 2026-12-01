@@ -1014,3 +1014,50 @@ def test_counter_costs_few_flash_writes(dev):
     ctr = int.from_bytes(r[2][33:37], "big")
     assert last < ctr <= last + 65, (last, ctr)
     dev.touch(TOUCH)
+
+
+def test_nothing_is_signed_when_the_counter_can_not_be_stored(dev):
+    """Worn flash: once the stored counter bound is used up, every further
+    assertion is refused, not just the first, and the counter is never
+    reused after a power cycle."""
+    cid, pub, _ = make_ok(dev)
+    dev.touch(TIMEOUT)
+    seen = []
+    dev.worn(1)
+    for i in range(200):
+        st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
+        if st == OK:
+            seen.append(int.from_bytes(r[2][33:37], "big"))
+        else:
+            assert st == 0x7F, hex(st)
+    assert len(seen) < 64, "signed beyond the stored bound"
+    for i in range(5):                  # and it stays refused
+        assert dev.cbor(GA, ga_params(allow=[cid], up=False))[0] == 0x7F
+    dev.reboot()
+    assert dev.cbor(GA, ga_params(allow=[cid], up=False))[0] == 0x7F
+    dev.worn(0)
+    dev.reboot()
+    st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
+    assert st == OK
+    assert int.from_bytes(r[2][33:37], "big") > max(seen + [0])
+    dev.touch(TOUCH)
+
+
+def test_pin_is_not_set_when_it_can_not_be_stored(dev):
+    dev.worn(1)
+    assert set_pin(dev, "1234") != OK
+    st, info = dev.cbor(INFO)
+    assert info[4]["clientPin"] is False
+    make_ok(dev)                        # still no PIN required
+    dev.worn(0)
+    st, info = dev.cbor(INFO)
+    assert info[4]["clientPin"] is False
+    assert set_pin(dev, "1234") == OK
+    # a PIN attempt which can not be recorded is not granted
+    dev.worn(1)
+    ka, s = shared(dev)
+    st, r = dev.cbor(CPIN, {1: 1, 2: 5, 3: ka, 6: pin_hash_enc(s, "1234")})
+    assert st == 0x32, hex(st)
+    dev.worn(0)
+    st, r = dev.cbor(CPIN, {1: 1, 2: 1})
+    assert r[3] == 8

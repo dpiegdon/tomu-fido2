@@ -24,11 +24,15 @@ under the Toboot bootloader.  Touch the pads to confirm user presence.
   U2F, both together for authenticatorReset.  A colour you did not
   expect means some other program is talking to the key.
 * Only a touch made after a request arrives counts.  FIDO2 waits up to
-  30 s; U2F hosts poll, and a touch counts once the first poll has been
-  refused.
+  30 s.  U2F hosts poll: the first poll is refused, and a touch counts
+  while the host keeps polling (the request is forgotten after half a
+  second without traffic).
 * `"up": false` (an assertion without touch) is only honoured for a plain
   signature over a credential ID the caller supplies.  hmac-secret and
-  the lookup of discoverable credentials always need a touch.
+  the lookup of discoverable credentials always need a touch; such
+  requests are refused with CTAP2_ERR_UNSUPPORTED_OPTION.  This rules out
+  setups that derive a secret without touch, such as
+  `systemd-cryptenroll --fido2-with-user-presence=no`.
 * No built-in user verification (`uv` option): use a PIN.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
@@ -37,14 +41,17 @@ under the Toboot bootloader.  Touch the pads to confirm user presence.
   user ID up to 64 bytes.
 * 8 PIN retries in total; after 3 wrong PINs in a row the key has to be
   replugged.
-* authenticatorReset must be requested within 10 s of plugging in the key
-  and needs a touch.  It erases all credentials, FIDO2 and U2F.
+* authenticatorReset must be requested within about 10 s of plugging in
+  the key and needs a touch, for which the key then waits up to 30 s.
+  It erases all credentials, FIDO2 and U2F.
 * One global signature counter for all credentials.  Flash stores an
   upper bound which moves 64 ahead at a time, so the counter jumps by up
   to 64 when the key is replugged.
-* authenticatorGetNextAssertion works for 30 s, on the channel that made
-  the request; assertions come in storage order, and only the first one
-  carries an hmac-secret output.
+* authenticatorGetNextAssertion works for 30 s after the request and
+  until another message is processed; assertions come in storage order,
+  and only the first one carries an hmac-secret output.  (CTAPHID
+  channels do not separate programs from each other: every program with
+  access to the key can use any channel and sees all responses.)
 
 ## Security
 
@@ -171,8 +178,8 @@ preserved.
 
 Anyone with `key.der` can use all your credentials.  So can anyone with
 the patched `build/u2f.elf` and `build/u2f.bin`, which contain the key in
-the clear (they are written readable for you only): delete them after
-flashing.
+the clear (the script makes them readable for you only): delete them
+after flashing.
 
 ## Internals
 
@@ -180,11 +187,12 @@ flashing.
   flash: 1 page device key, 2 pages state log (counter, PIN hash,
   retries), `RK_PAGES` pages of resident credentials, 1 KiB each.  Toboot's
   `erase_mask_hi` (`platform.c`) covers exactly these pages.  State
-  records are verified after writing; if the flash wears out, PIN
-  attempts and signatures are refused rather than left uncounted.
+  records are read back after writing.  If one does not take (worn out
+  flash), the key falls back to what flash holds and refuses the
+  operation: no PIN attempt and no signature without a stored record.
 * RAM: the CTAPHID thread has a 2560-byte stack; its computed worst case
-  is about 2100 bytes plus a 36-byte exception frame.  The used part is
-  wiped after every request.  Request and response buffers are 1025 and
+  is about 2100 bytes plus a 36-byte exception frame.  That area is
+  overwritten after every request.  Request and response buffers are 1025 and
   576 bytes.  Stack sizes and depths are listed in `u2f.ld`; RAM is
   full, so anything that needs more stack has to take it from somewhere.
 
