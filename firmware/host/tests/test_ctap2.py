@@ -9,6 +9,7 @@ from fido2.ctap2.pin import ClientPin
 from fido2.ctap import CtapError
 
 from harness import DirectDevice, TOUCH, TIMEOUT, CANCEL
+from harness import Direct
 from util import *
 
 
@@ -1064,3 +1065,83 @@ def test_pin_is_not_set_when_it_can_not_be_stored(dev):
     dev.worn(0)
     st, r = dev.cbor(CPIN, {1: 1, 2: 1})
     assert r[3] == 8
+
+
+# ---------------------------------------------------------------------------
+# The key derivation is an interface.
+#
+# Applications use hmac-secret outputs as key material (and relying parties
+# hold public keys): a firmware update which keeps the flash must give the
+# same answers as the version before it.  This test pins the derivation
+# twice: against an independent implementation, and against constants.
+
+def flash_with_key(path, dk, rk_pages=4):
+    img = bytearray(b"\xff" * ((3 + rk_pages) * 1024))
+    img[0:64] = dk + h(dk)
+    with open(path, "wb") as f:
+        f.write(img)
+
+
+def hm(key, *parts):
+    import hmac as _hmac
+    return _hmac.new(key, b"".join(parts), "sha256").digest()
+
+
+CRED_ID_KAT = ("90d0e63fa6d64dcc65e4d60049151536649158ed61eafce4968da6cd6f01004e"
+               "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80818283")
+HMAC_SECRET_KAT = "961b1b850181704b4d100620ff88f397c32c1b2c7fc39b48008e715ceb666bd2"
+HMAC_SECRET_UV_KAT = "df9d112d5a3f85c1679e3cc03957600ed2bfd51f59398e4f8d877e6d251c7ba2"
+
+
+def test_derivation_is_stable(tmp_path):
+    dk = bytes(range(32))
+    rp = "crede:"
+    rph = h(rp)
+    nonce = bytes(range(100, 132))
+    # credential ID = tag || nonce
+    priv = hm(dk, rph, nonce)
+    tag = hm(dk, priv, rph)
+    cid = tag + nonce
+    salt = bytes(range(200, 232))
+
+    path = str(tmp_path / "flash.bin")
+    flash_with_key(path, dk)
+    d = Direct(rk_pages=4, flash=path)
+    try:
+        # the firmware accepts the credential ID and signs with PRIV
+        pub = ec.derive_private_key(int.from_bytes(priv, "big"),
+                                    ec.SECP256R1()).public_key()
+        ext, dec = hmac_ext(d, [salt])
+        cdh = rand()
+        st, r = d.cbor(GA, ga_params(rp=rp, allow=[cid], cdh=cdh, ext=ext))
+        assert st == OK, hex(st)
+        verify_sig(pub, r[2] + cdh, r[3])
+        out = dec(AuthenticatorData(r[2]).extensions["hmac-secret"])
+        # CredRandom = HMAC(dk, tag || uv), output = HMAC(CredRandom, salt)
+        assert out == hm(hm(dk, tag, b"\x00"), salt)
+
+        # a credential the firmware makes itself follows the same scheme
+        cid2, pub2, _ = make_ok(d, rp=rp)
+        priv2 = hm(dk, rph, cid2[32:])
+        assert cid2[:32] == hm(dk, priv2, rph)
+        want = ec.derive_private_key(int.from_bytes(priv2, "big"),
+                                     ec.SECP256R1()).public_key()
+        assert pub2.public_numbers() == want.public_numbers()
+
+        # with a PIN: the other CredRandom
+        assert set_pin(d, "1234") == OK
+        _, tok = get_token(d, "1234")
+        ext, dec = hmac_ext(d, [salt])
+        cdh = rand()
+        st, r = d.cbor(GA, ga_params(rp=rp, allow=[cid], cdh=cdh, ext=ext,
+                                     pin_auth=pin_auth(tok, cdh)))
+        assert st == OK, hex(st)
+        out_uv = dec(AuthenticatorData(r[2]).extensions["hmac-secret"])
+        assert out_uv == hm(hm(dk, tag, b"\x04"), salt)
+
+        # And as constants, in case both implementations change together.
+        assert cid.hex() == CRED_ID_KAT
+        assert out.hex() == HMAC_SECRET_KAT
+        assert out_uv.hex() == HMAC_SECRET_UV_KAT
+    finally:
+        d.stop()

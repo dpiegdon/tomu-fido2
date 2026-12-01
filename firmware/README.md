@@ -192,6 +192,26 @@ after flashing.
 
 ## Internals
 
+* Key derivation.  Nothing is stored for a non-resident credential, and
+  a resident one only stores its ID and the user data.  With the device
+  key `K`, the SHA-256 of the RP ID (or the U2F application parameter)
+  `A` and a random 32-byte `nonce`:
+
+  ```
+  private key   = HMAC-SHA-256(K, A || nonce)
+  tag           = HMAC-SHA-256(K, private key || A)
+  credential ID = tag || nonce                         (64 bytes)
+  CredRandom    = HMAC-SHA-256(K, tag || uv)           uv = 0x04 after PIN verification, else 0x00
+  hmac-secret   = HMAC-SHA-256(CredRandom, salt)
+  ```
+
+  **This is an interface and will not change**: applications use
+  hmac-secret outputs as key material, and relying parties hold the
+  public keys.  A firmware update that keeps the device key (see
+  "Injecting the device key") gives the same answers as before.
+  `host/tests/test_ctap2.py::test_derivation_is_stable` holds every
+  version to that.
+
 * Flash: Toboot occupies the first 16 KiB.  Storage is at the top of the
   flash: 1 page device key, 2 pages state log (counter, PIN hash,
   retries), `RK_PAGES` pages of resident credentials, 1 KiB each.  Toboot's
