@@ -14,13 +14,15 @@
  *   host -> sim: 'F' + 64-byte OUT report
  *                'C' + op (1) + arg (4, LE)   control, answered by 'A'
  *   sim -> host: 'F' + 64-byte IN report
- *                'A' + keepalives sent so far (4, LE)
+ *                'A' + keepalives sent so far (4, LE); for 'L' the
+ *                LEDs that signal (led_select: 1 red, 2 green)
  * Control ops:
  *   'n' touch never         'a' touch always (sticky button)
  *   'p' press once (holds until user_presence_reset)
  *   'k' touch after ARG keepalive frames counted since the last reset
  *   'r' ctap_reset_allowed = ARG
  *   's' time scale: every hid_recv timeout is divided by ARG
+ *   'L' answer with led_select instead of the keepalive count
  *   'q' quit
  */
 #include <stdint.h>
@@ -151,12 +153,13 @@ reader (void *arg)
             case 'k': touch_mode = 2; touch_after = a; break;
             case 'r': ctap_reset_allowed = a; break;
             case 's': time_scale = a ? a : 1; break;
+            case 'L': break;
             case 'q': exit (0);
             default:
               fprintf (stderr, "hidsim: bad control %c\n", op);
               abort ();
             }
-          a = ka_total;
+          a = op == 'L' ? led_select : ka_total;
           pthread_mutex_unlock (&mtx);
           send_msg ('A', &a, 4);
         }

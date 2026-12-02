@@ -26,15 +26,18 @@
 #include "../aes.h"
 #include "../cbor.h"
 #include "../sha256.h"
+#include "sys.h"
 
 static uint8_t touch_mode;      /* 0 touch, 1 timeout, 2 cancel */
 static uint32_t up_calls;
+static uint8_t last_alert;      /* what the last ctap_wait_up () asked */
 static uint32_t resp_max = 1024;
 
 uint8_t
-ctap_wait_up (void)
+ctap_wait_up (uint8_t alert)
 {
   up_calls++;
+  last_alert = alert;
   switch (touch_mode)
     {
     case 0:
@@ -50,6 +53,7 @@ static void
 reboot (void)
 {
   host_fail_after = -1;
+  host_op_budget = -1;
   store_init ();
   ctap2_init ();
   ctap_reset_allowed = 1;
@@ -310,14 +314,17 @@ store_op (const uint8_t *d, uint32_t len)
       state_save ();
       reply (0, NULL, 0);
       break;
-    case 'k':           /* rk_store rp_hash 32 | uid_len | uid | cred_id 64 */
+    case 'k':           /* rk_store rp_hash 32 | uid_len | uid | nonce 32 */
       memset (&rk, 0, sizeof (rk));
       memcpy (rk.rp_id_hash, d + 1, 32);
       rk.uid_len = d[33];
       memcpy (rk.uid, d + 34, rk.uid_len);
-      memcpy (rk.cred_id, d + 34 + rk.uid_len, sizeof (rk.cred_id));
+      memcpy (rk.nonce, d + 34 + rk.uid_len, sizeof (rk.nonce));
       rk.name_len = 4;
       memcpy (rk.name, "name", 4);
+      rk.rp_id_len = 2;
+      rk.cred_protect = 1;
+      memcpy (rk.rp_id, "rp", 2);
       r = rk_store (&rk);
       reply (0, &r, 4);
       break;
@@ -340,6 +347,33 @@ store_op (const uint8_t *d, uint32_t len)
       break;
     case 'd':
       reply (0, host_flash, host_flash_size);
+      break;
+    case 'g':                   /* rk_gc */
+      rk_gc ();
+      reply (0, NULL, 0);
+      break;
+    case 'c':                   /* rk_capacity */
+      n = rk_capacity ();
+      reply (0, &n, 4);
+      break;
+    case 'x':                   /* rk_remove slot index (4) */
+      {
+        const struct rk *p = (const struct rk *)
+          (host_flash + 3 * HOST_PAGE);
+        memcpy (&n, d + 1, 4);
+        r = rk_remove (p + n);
+        reply (0, &r, 4);
+      }
+      break;
+    case 'w':                   /* raw flash_write: slot index (4) | 256 */
+      {
+        uint8_t *dst = host_flash + 3 * HOST_PAGE;
+        memcpy (&n, d + 1, 4);
+        memcpy (&rk, d + 5, sizeof (rk));
+        flash_write ((uintptr_t)(dst + n * sizeof (rk)),
+                     (const uint8_t *)&rk, sizeof (rk));
+        reply (0, NULL, 0);
+      }
       break;
     case 'r':                   /* store_reset */
       store_reset ();
@@ -426,8 +460,18 @@ main (int argc, char **argv)
             reply (0, NULL, 0);
           }
           break;
+        case 'T':               /* set ctap_next_ttl (the main thread's
+                                   countdown) */
+          ctap_next_ttl = data[0];
+          reply (0, NULL, 0);
+          break;
         case 'A':
           ctap_reset_allowed = data[0];
+          reply (0, NULL, 0);
+          break;
+        case 'L':               /* flash operation budget (8, LE; -1 off):
+                                   when used up, reported as a power loss */
+          memcpy (&host_op_budget, data, 8);
           reply (0, NULL, 0);
           break;
         case 'W':
@@ -440,12 +484,13 @@ main (int argc, char **argv)
           break;
         case 'S':
           {
-            uint8_t o[32 + 8 + 8 + 4];
+            uint8_t o[32 + 8 + 8 + 4 + 1];
             uint64_t w = host_n_writes, e = host_n_erases;
             memcpy (o, &st, 32);
             memcpy (o + 32, &w, 8);
             memcpy (o + 40, &e, 8);
             memcpy (o + 48, &up_calls, 4);
+            o[52] = last_alert;
             reply (0, o, sizeof (o));
           }
           break;

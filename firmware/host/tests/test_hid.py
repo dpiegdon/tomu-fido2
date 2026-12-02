@@ -127,8 +127,10 @@ def test_init_and_capabilities(sim):
     dev.wink()
     info = Ctap2(dev).get_info()    # strict canonical CBOR parsing
     assert "FIDO_2_0" in info.versions and "U2F_V2" in info.versions
-    assert info.extensions == ["hmac-secret"]
-    assert info.options == {"rk": True, "up": True, "clientPin": False}
+    assert info.extensions == ["credProtect", "hmac-secret"]
+    assert info.options == {"rk": True, "up": True, "clientPin": False,
+                            "credentialMgmtPreview": True}
+    assert "FIDO_2_1_PRE" in info.versions
     assert info.max_msg_size == 1024 and info.pin_uv_protocols == [1]
 
 

@@ -24,29 +24,57 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <setjmp.h>
+#include <stdarg.h>
 #include "hostlib.h"
 
 uint8_t *host_flash;
 unsigned host_rk_pages = 4;
 size_t host_flash_size;
-static uint8_t *write_count;
+uint8_t *host_write_count;
+#define write_count host_write_count
 static int flash_fd = -1;
 
 long host_fail_after = -1;
 int host_fail_mode;
 jmp_buf *host_fail_jmp;
 unsigned long host_n_writes, host_n_erases;
+unsigned long host_erases_per_page[64];
+int host_torn_counts;
+long host_op_budget = -1;
+void (*host_on_violation) (const char *msg);
 
 const uint8_t sys_version[8] = { 0 };
 
-#define DIE(...) do { fprintf (stderr, "FLASH VIOLATION: " __VA_ARGS__); \
-                      fputc ('\n', stderr); abort (); } while (0)
+static void
+violation (const char *fmt, ...)
+{
+  char msg[256];
+  va_list ap;
+
+  va_start (ap, fmt);
+  vsnprintf (msg, sizeof (msg), fmt, ap);
+  va_end (ap);
+  if (host_on_violation)
+    {
+      host_on_violation (msg);
+      return;
+    }
+  fprintf (stderr, "FLASH VIOLATION: %s\n", msg);
+  abort ();
+}
+
+#define DIE(...) violation (__VA_ARGS__)
+
+/* The marker of a valid resident credential (store.c), for the
+   adversarial erase cut. */
+#define RK_VALID 0x32464b52u
 
 /* ------------------------------------------------------------------ */
 /* RNG */
 
 static int rng_seeded;
-static uint64_t rng_state;
+uint64_t host_rng_state;
+#define rng_state host_rng_state
 
 void
 host_rng_seed (uint64_t seed)
@@ -187,15 +215,33 @@ flash_off (uintptr_t addr, size_t len)
   uintptr_t base = (uintptr_t)host_flash;
 
   if (addr < base || addr + len > base + host_flash_size || addr + len < addr)
-    DIE ("access outside storage: addr=%#lx len=%zu (base %#lx size %zu)",
-         (unsigned long)addr, len, (unsigned long)base, host_flash_size);
+    {
+      fprintf (stderr, "FLASH VIOLATION: access outside storage: addr=%#lx "
+               "len=%zu (base %#lx size %zu)\n", (unsigned long)addr, len,
+               (unsigned long)base, host_flash_size);
+      abort ();
+    }
   return addr - base;
+}
+
+/* Counts one flash operation against host_op_budget. */
+static void
+budget (void)
+{
+  if (host_op_budget >= 0 && host_op_budget-- == 0)
+    {
+      if (!host_fail_jmp)
+        abort ();
+      longjmp (*host_fail_jmp, 2);
+    }
 }
 
 /* Returns only if power stays on for this operation. */
 static void
 power_check (uint8_t *torn, size_t len, int is_erase, uint32_t data)
 {
+  size_t i;
+
   if (host_fail_after < 0)
     return;
   if (host_fail_after > 0)
@@ -205,27 +251,41 @@ power_check (uint8_t *torn, size_t len, int is_erase, uint32_t data)
     }
 
   host_fail_after = -1;
-  if (host_fail_mode == 1)
+  if (is_erase && host_fail_mode)
     {
-      if (is_erase)
+      /* An interrupted erase: some bits already went to 1. */
+      uint8_t r[HOST_PAGE], r2[HOST_PAGE];
+
+      host_random (r, len);
+      host_random (r2, len);
+      for (i = 0; i < len; i += 4)
         {
-          /* Interrupted erase: some bits already went to 1. */
-          uint8_t r[HOST_PAGE];
-          host_random (r, len);
-          for (size_t i = 0; i < len; i++)
-            torn[i] |= r[i];
+          uint32_t w;
+
+          memcpy (&w, torn + i, 4);
+          if (host_fail_mode == 3 && w == RK_VALID)
+            continue;
+          if (host_fail_mode == 1)
+            *(uint32_t *)(void *)(torn + i) |= *(uint32_t *)(void *)(r + i);
+          else              /* a few bits only */
+            torn[i + (r2[i] & 3)] |= 1 << (r[i] & 7) & (r2[i] >> 2 & 1 ? 0xff : 0);
         }
-      else
-        {
-          /* Interrupted programming: some of the bits to clear did. */
-          uint32_t old, r;
-          memcpy (&old, torn, 4);
-          host_random (&r, 4);
-          old &= data | r;
-          memcpy (torn, &old, 4);
-        }
-      persist (torn - host_flash, len);
     }
+  else if (!is_erase && host_fail_mode)
+    {
+      /* An interrupted programming. */
+      uint32_t old, r;
+
+      memcpy (&old, torn, 4);
+      host_random (&r, 4);
+      if (host_fail_mode != 3)
+        old &= data | r;
+      memcpy (torn, &old, 4);
+      if (host_torn_counts)
+        write_count[(torn - host_flash) / 4]++;
+    }
+  if (host_fail_mode)
+    persist (torn - host_flash, len);
   if (!host_fail_jmp)
     abort ();
   longjmp (*host_fail_jmp, 1);
@@ -241,6 +301,16 @@ unique_device_id (void)
   return id;
 }
 
+int host_flash_worn;
+int host_worn_page = -1;
+
+/* Is the flash at storage offset OFF worn (host_flash_worn applies)? */
+static int
+worn_here (size_t off)
+{
+  return host_worn_page < 0 || off / HOST_PAGE == (size_t)host_worn_page;
+}
+
 int
 flash_erase_page (uintptr_t addr)
 {
@@ -249,24 +319,23 @@ flash_erase_page (uintptr_t addr)
   if (off % HOST_PAGE)
     DIE ("erase of unaligned page address %#lx", (unsigned long)addr);
 
+  budget ();
   power_check (host_flash + off, HOST_PAGE, 1, 0);
+  host_n_erases++;
+  host_erases_per_page[off / HOST_PAGE % 64]++;
+  if (host_flash_worn == 2 && worn_here (off))
+    return 0;
   memset (host_flash + off, 0xff, HOST_PAGE);
   memset (write_count + off / 4, 0, HOST_PAGE / 4);
-  host_n_erases++;
   persist (off, HOST_PAGE);
   return 0;
 }
-
-int host_flash_worn;
 
 int
 flash_write (uintptr_t dst, const uint8_t *src, size_t len)
 {
   size_t off = flash_off (dst, len);
   size_t i;
-
-  if (host_flash_worn)
-    return 0;
 
   if (dst % 4)
     DIE ("write to unaligned address %#lx", (unsigned long)dst);
@@ -282,9 +351,23 @@ flash_write (uintptr_t dst, const uint8_t *src, size_t len)
 
       memcpy (&old, host_flash + off + i, 4);
       memcpy (&data, src + i, 4);
+      budget ();
+      if ((off + i) % HOST_PAGE == 0x94 && data != 0 && data != 0xffffffff)
+        DIE ("%08x written at offset 0x94 of a page (offset %#zx), where "
+             "Toboot looks for a header", data, off + i);
       if ((old & data) != data)
         DIE ("write %08x over %08x at offset %#zx needs 0->1 bit change",
              data, old, off + i);
+      if (worn_here (off + i)
+          && (host_flash_worn == 1 || host_flash_worn == 2
+              || (host_flash_worn == 3 && (off + i) % 256 >= 152)))
+        {
+          /* Nothing changes.  Checked as above, but not counted as a
+             programming: the word is worn out already, and a retry of
+             what did not take (a deletion, say) can not be avoided. */
+          host_n_writes++;
+          continue;
+        }
       if (write_count[(off + i) / 4] >= 2)
         DIE ("word at offset %#zx programmed more than twice without erase",
              off + i);

@@ -13,36 +13,80 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
 * CTAP 2.0 over USB HID: authenticatorMakeCredential, GetAssertion,
   GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1: set, change,
   getPINToken, retries) and Reset.
-* hmac-secret extension.
-* Resident (discoverable) credentials: 4 per flash page, `RK_PAGES` pages,
-  i.e. 32 with the default `RK_PAGES=8`.
+* **Setting the first PIN needs a touch** (not in CTAP: see Security).
+  Programs do not ask for this touch, since no other key needs it: when
+  you set a PIN, both LEDs blink and the key waits up to 30 s for you to
+  touch it.  `fido2-token -S` and python-fido2 wait; other programs were
+  not tried.  Changing the PIN needs the old one, no touch.
+* Extensions hmac-secret and credProtect (CTAP 2.1, levels 1 to 3).
+* Resident (discoverable) credentials: 4 per flash page, of which one
+  page's worth is kept free so that space is always reclaimable, i.e. 28
+  with the default `RK_PAGES=8` (`4 × (RK_PAGES − 1)`; `RK_PAGES` must be
+  2 or more).  A full store refuses new ones, also the re-registration of
+  an existing account: delete one first.
+* Credential management: list relying parties and passkeys, delete a
+  passkey (`fido2-token -L`, `-L -r`, `-L -k`, `-D -i`, python-fido2's
+  `CredentialManagement`; the security key settings of Chrome and Windows
+  use the same command, but have not been tried yet).  This is the
+  prototype of CTAP 2.1 (command 0x41, getInfo version `FIDO_2_1_PRE`
+  and option `credentialMgmtPreview`), authorised with the PIN protocol 1
+  token, without updateUserInformation.  OpenSSH resident keys
+  (`ssh-keygen -O resident`, `-O verify-required`, `ssh-keygen -K`) work.
 * ES256 (ECDSA P-256 / SHA-256) only.  "packed" self attestation for
   FIDO2, the certificate generated in `cert/` for U2F.
 * U2F keeps working.  U2F key handles and CTAP2 credential IDs use the
-  same format, so either protocol can use credentials made with the other.
+  same format, so either protocol can use credentials made with the other,
+  except those with credProtect 3, which need user verification and are
+  never accepted over U2F.
 * CTAPHID: PING, MSG, CBOR, INIT, WINK, CANCEL, KEEPALIVE.
 
 ### Behaviour and limits
 
 * LEDs: green blinks while a FIDO2 request waits for a touch, red for
-  U2F, both together for authenticatorReset.  A colour you did not
+  U2F, both together for authenticatorReset and for setting the first
+  PIN.  A colour you did not
   expect means some other program is talking to the key.
 * Only a touch made after a request arrives counts.  FIDO2 waits up to
   30 s.  U2F hosts poll: the first poll is refused, and a touch counts
   while the host keeps polling (the request is forgotten after half a
   second without traffic).
-* `"up": false` (an assertion without touch) is only honoured for a plain
-  signature over a credential ID the caller supplies.  hmac-secret and
-  the lookup of discoverable credentials always need a touch; such
-  requests are refused with CTAP2_ERR_UNSUPPORTED_OPTION.  This rules out
-  setups that derive a secret without touch, such as
-  `systemd-cryptenroll --fido2-with-user-presence=no`.
+* `"up": false` (an assertion without touch) is honoured, also for
+  discoverable credentials (OpenSSH uses it to ask whether a key
+  exists), but never with hmac-secret: that is refused with
+  CTAP2_ERR_UNSUPPORTED_OPTION.  This rules out setups that derive a
+  secret without touch, such as
+  `systemd-cryptenroll --fido2-with-user-presence=no`.  Such a request
+  never counts as user verification, even with a valid pinAuth (which a
+  program could have copied from another request, see Security): it
+  gets no UV flag and no names, and on a key with a PIN it finds no
+  discoverable credential; credProtect 3 credentials do not work with it.
+  An invalid pinAuth is still an error.
+* OpenSSH and this rule: OpenSSH looks a resident key up that way before
+  making one, and never finds its own keys (they have credProtect 2, and
+  with the PIN given the lookup gets no UV).  A second `ssh-keygen -O
+  resident` for the same user therefore does not ask "Overwrite?": it
+  replaces, and so revokes, the first key.
+* credProtect: level 1 (the default) behaves as in CTAP 2.0; level 2
+  hides a discoverable credential unless the PIN was given or its ID is
+  in the allowList; level 3 makes a credential unusable, invisible and
+  never excluding without the PIN.  On a key without a PIN, level 3
+  credentials work only once a PIN is set, and setting one takes no
+  more than a touch: **on a key without a PIN, credProtect protects
+  nothing against a program that gets one touch from you.**  The level
+  is fixed when the credential is made and is part of its key derivation
+  (see Internals).
 * No built-in user verification (`uv` option): use a PIN.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
   display name are returned only after PIN verification.
-* Stored user name is truncated to 44 bytes, displayName to 40 bytes;
-  user ID up to 64 bytes.
+* Stored user name is truncated to 44 bytes, displayName to 40 bytes,
+  never inside a character; user ID up to 64 bytes.  Names that are not
+  valid UTF-8 or contain control characters (C0, DEL) are not stored.  A
+  resident credential whose RP ID is not valid UTF-8 or contains control
+  characters is refused (CTAP1_ERR_INVALID_PARAMETER): credential
+  management lists RP IDs, and terminal tools print them.  Control
+  characters here are C0, DEL, C1 and the bidirectional overrides and
+  isolates (U+202A to U+202E, U+2066 to U+2069).
 * 8 PIN retries in total; after 3 wrong PINs in a row the key has to be
   replugged.
 * authenticatorReset must be requested within about 10 s of plugging in
@@ -53,9 +97,36 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   to 64 when the key is replugged.
 * authenticatorGetNextAssertion works for 30 s after the request and
   until another message is processed; assertions come in storage order,
-  and only the first one carries an hmac-secret output.  (CTAPHID
-  channels do not separate programs from each other: every program with
-  access to the key can use any channel and sees all responses.)
+  and only the first one carries an hmac-secret output.  The same holds
+  for the GetNext sub-commands of credential management.
+* Credential management needs the PIN for everything, even for the
+  number of stored passkeys; without a PIN set it is refused (but see
+  Security: a PIN can be set with one touch).  Wrong
+  pinUvAuthParams are refused without counting as PIN attempts, as
+  everywhere else.  Relying party IDs longer than 32 bytes are listed in
+  the shortened form CTAP 2.1 prescribes (`…` plus the end of the ID,
+  keeping a `scheme:` prefix), except that a character is never cut in
+  two (the spec's algorithm can do that); the full ID is used for
+  everything else.  libfido2 (`fido2-token -L -k`, `ssh-keygen -K`) looks
+  credentials up by the RP ID string it was given, so for a shortened
+  one it needs the full ID.
+* Unknown sub-commands of ClientPIN and credential management are
+  answered with CTAP2_ERR_INVALID_SUBCOMMAND.
+* **Deleting or replacing a passkey revokes it on this key.**  Its ID is
+  accepted only while the passkey is stored: afterwards an allowList, an
+  excludeList, U2F and hmac-secret all treat it as unknown, and the
+  record (user ID and names) is overwritten in flash.  What that does
+  not do: the relying party still holds the public key and accepts
+  signatures from it, and signatures already made stay valid; anybody
+  holding a backup of an injected device key can still derive the
+  private key.  A replacement writes the new credential before it
+  deletes the old one, so a power loss in between leaves both valid
+  (never neither) until the account is registered again.
+  Non-discoverable credentials are not stored and can not be revoked
+  this way; only a reset (a new device key) ends them.
+* CTAPHID channels do not separate programs from each other: every
+  program with access to the key can use any channel and sees all
+  responses.
 
 ## Security
 
@@ -91,12 +162,40 @@ you rely on it.
   program on your computer that sends its own request first gets the
   touch you meant for another one.  The LED colour is the only hint.
 * **Without a PIN, holding the key is enough** to use every credential
-  on it.
+  on it.  Account names and the list of stored passkeys are only shown
+  after PIN verification.  Setting the first PIN needs a touch (a
+  deviation from CTAP, which needs none): otherwise any program could
+  set a PIN itself and then list, delete and use every passkey,
+  credProtect 3 included, without you noticing.  But a program you give
+  that one touch to (the LEDs blink red and green, and nothing on screen
+  asks you to) can do all of that.
+* **Without a PIN, passkeys are visible without a touch.**  Because
+  `"up": false` lookups are allowed (OpenSSH needs them), any program
+  that can talk to a key without a PIN can, without a touch and without
+  the LED asking, find out whether passkeys with credProtect 1 exist for
+  a given RP ID, how many, their credential IDs and user IDs, and get a
+  signature without the UP flag over data it chooses from each of them
+  (each signature advances the global counter).  Credentials with
+  credProtect 1 or 2 whose ID it knows also sign that way.  Passkeys
+  made with credProtect 2 or 3 (OpenSSH uses 2, or 3 with
+  `verify-required`) are not discoverable that way.  With a PIN set, no
+  discoverable credential is found without the PIN and a touch.
 * **A PIN does not protect everything.**  Credentials whose ID the caller
-  knows (all non-discoverable ones, and U2F) can be used with a touch and
-  without the PIN, as CTAP 2.0 specifies; so can hmac-secret, which then
-  yields the "no user verification" secret.  A PIN token is valid for all
-  relying parties until the key is unplugged.
+  knows and whose credProtect is 1 or 2 (non-discoverable ones, U2F, and
+  passkeys too) can be used without the PIN, as CTAP specifies: with a
+  touch, and even without one: any program, without PIN and without
+  touch, gets a signature without the UP flag over data it chooses from
+  each of them (for a passkey also its user ID; each signature advances
+  the global counter).  hmac-secret can be used with a touch and without
+  the PIN, and then yields the "no user verification" secret.  A PIN
+  token is valid for all relying parties until the key is unplugged.  A
+  pinAuth is a MAC over fixed contents (PIN protocol 1 has no nonce), so
+  a program that sees another program's request (every program can, see
+  "Behaviour") can repeat it until the key is unplugged or the PIN
+  changed: a credential management request, for example to list the
+  relying parties or the accounts of one; and a getAssertion's
+  clientDataHash and pinAuth with any RP ID, which then gets UV, but
+  only with a touch (without one it verifies nobody).
 * **Randomness** comes from ADC noise (NeuG).  Its quality on this chip
   has not been measured, and its health tests would not notice a dead
   noise source.  Signature nonces are additionally derived from the
@@ -110,7 +209,13 @@ you rely on it.
 
 * `host/`: the protocol code built for the PC with an emulated flash,
   driven by python-fido2.  `make test` in `host/` (needs python3 with
-  fido2, cryptography and pytest).
+  fido2, cryptography and pytest).  Where `ssh-keygen` and libfido2 are
+  installed, `tests/test_openssh.py` also runs the unmodified OpenSSH
+  (and `fido2-token`, if installed or given as `FIDO2_TOKEN=`) against
+  the simulator, through `host/fidoshim.c` preloaded into them.
+  `host/storecheck` checks the credential store against a model; `make
+  test` runs it for a few seconds, `make stress` in `host/` for some
+  minutes.
 * `hwtest.py`: guided test of all features on a real key.  It tells you
   when to touch and when to replug.  **It resets the key.**
 
@@ -139,8 +244,8 @@ the same; `make test` there runs the tests on the PC (see Testing above).
 Options:
 
 * `make RK_PAGES=n` sets the number of flash pages for resident
-  credentials (4 credentials per page).  The linker checks that the code
-  still fits.
+  credentials (4 slots per page, one page's worth kept free; at least
+  2).  The linker checks that the code still fits.
 * `make ENFORCE_DEBUG_LOCK=0` disables the readout protection, which is
   enabled by default.
 
@@ -171,8 +276,10 @@ ACTION=="add|change", KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="
 ```
 
 The key shows up as "FIDO2/U2F key (Tomu)", manufacturer "tomu-fido2".
-The USB ID is the one of the U2F firmware this is based on; see
-[LICENSES.md](../LICENSES.md) on why a release should not keep it.
+The USB ID `0483:cdab` (vendor ID of STMicroelectronics) is the one of
+the U2F firmware for Tomu this is based on; it is kept deliberately, so
+that existing udev rules and setups for that firmware keep working (see
+[LICENSES.md](../LICENSES.md)).
 
 ## Injecting the device key
 
@@ -201,24 +308,41 @@ after flashing.
 ## Internals
 
 * Key derivation.  Nothing is stored for a non-resident credential, and
-  a resident one only stores its ID and the user data.  With the device
-  key `K`, the SHA-256 of the RP ID (or the U2F application parameter)
-  `A` and a random 32-byte `nonce`:
+  a resident one only stores the nonce of its ID, the RP ID, the
+  credProtect level and the user data; the tag is derived again when the
+  ID is needed.  With the device key `K`, the SHA-256 of the RP ID (or
+  the U2F application parameter) `A` and a random 32-byte `nonce`, for
+  the three kinds of credential:
 
   ```
-  private key   = HMAC-SHA-256(K, A || nonce)
+  private key   = HMAC-SHA-256(K, A || nonce)          non-resident, credProtect 1 or 2, U2F
+                = HMAC-SHA-256(K, A || nonce || 0x03)  non-resident, credProtect 3
+                = HMAC-SHA-256(K, A || nonce || 0x1L)  resident, credProtect L (1 to 3)
   tag           = HMAC-SHA-256(K, private key || A)
   credential ID = tag || nonce                         (64 bytes)
   CredRandom    = HMAC-SHA-256(K, tag || uv)           uv = 0x04 after PIN verification, else 0x00
   hmac-secret   = HMAC-SHA-256(CredRandom, salt)
   ```
 
-  **This is an interface and will not change**: applications use
-  hmac-secret outputs as key material, and relying parties hold the
-  public keys.  A firmware update that keeps the device key (see
-  "Injecting the device key") gives the same answers as before.
-  `host/tests/test_ctap2.py::test_derivation_is_stable` holds every
-  version to that.
+  The kinds are kept apart because HMAC-SHA-256 with the secret key `K`
+  is a pseudo-random function and every kind feeds it a different input
+  for the private key (64 bytes, or 65 bytes ending in a different
+  byte); the tag message is 64 bytes for all of them.  An ID therefore
+  verifies under exactly one kind, so the kind, and with it "resident"
+  and the credProtect level, is authenticated by the ID itself.  A
+  resident ID is accepted only while a slot with its RP ID hash and
+  nonce exists, and only with the level that slot holds.  A presented
+  ID is checked against all kinds and the whole store every time, so
+  that the time taken does not tell the kinds apart.  **This is an interface and will not change**:
+  applications use hmac-secret outputs as key material, and relying
+  parties hold the public keys.  A firmware update that keeps the device
+  key (see "Injecting the device key") gives the same answers as before.
+  `host/tests/test_ctap2.py::test_derivation_is_stable` and
+  `host/tests/test_credprotect.py::test_derivation_of_resident_and_protected`
+  hold every version to that.  (The resident and credProtect-3 kinds were
+  introduced together with credential management; resident credentials
+  made by earlier versions, which were erased by the update anyway, used
+  the first line.)
 
 * Flash: Toboot occupies the first 16 KiB.  Storage is at the top of the
   flash: 1 page device key, 2 pages state log (counter, PIN hash,
@@ -228,12 +352,59 @@ after flashing.
   number and checksum for a firmware header, and lets it decide what is
   erased.  The storage layout therefore keeps everything that comes from
   the host (user IDs, names, the PIN hash) away from that offset; see
-  `TOBOOT_HEADER_OFFSET` in `store.h`.  State
+  `TOBOOT_HEADER_OFFSET` in `store.h`.  A resident credential slot (256
+  bytes, `struct rk`): marker, RP ID hash, nonce, the lengths of user ID,
+  name, display name and RP ID (the RP ID length shares its byte with
+  the 2-bit credProtect level), RP ID (32), name (44), the always-zero
+  guard word at 0x94, user ID (64), display name (40).  A slot whose
+  lengths are out of range (damaged flash) counts as dead everywhere.
+  **This format changed with credential management** (the slot held the
+  full 64-byte credential ID and no RP ID before); flashing erases the
+  storage anyway, so there is nothing to convert.  Deleting a credential
+  clears its marker (one word: a power loss leaves it either valid or
+  dead) and then overwrites the rest of the record with zeros, the
+  second programming of each word since the page was erased (EFM32
+  flash allows two; a programming that power cuts off before it changed
+  anything looks like none and may be followed by two more: the
+  emulator can count it, `TORN_COUNTS=1` in `host/storecheck`, and
+  nothing cheap avoids it).  Garbage
+  collection copies the valid credentials out of a page with dead slots
+  and then erases it, every write read back and nothing erased whose copy
+  did not take (a record gets its marker only once its body reads back,
+  so worn flash never makes a valid-looking altered one); before the
+  erase it clears the markers of the originals and gives up if one does
+  not clear, so that an erase cut short can not leave a valid-looking
+  altered copy.  A power loss in between leaves copies, which need no
+  room the next time; the collection also runs at start-up (when there
+  is nothing to do, a scan of the store; after an interrupted
+  collection, typically one or two page erases of about 20 ms; flash
+  that does not erase stops it after one try).  A replacement whose old
+  record worn flash will not let go of is undone (the new record is
+  removed and makeCredential fails), so a replaced credential never
+  stays usable.  A slot whose level bits read 0 (the firmware writes 1
+  to 3) or whose guard word is not zero is dead.  One page's worth of
+  slots is kept free so that this always works: with fewer credentials than the capacity a
+  new one can always be stored, whatever was stored, deleted or
+  interrupted before (three free slots would do without power losses,
+  not with them; see `rk_store` in `store.c`).  `host/storecheck.c`
+  checks all of this against a model under power cuts at every point,
+  early-cut erases and worn flash.  There is no wear levelling: every
+  registration, re-registration or deletion of a passkey costs about one
+  page erase (measured: 9 998 erases for 10 000 of them with
+  `RK_PAGES=8`), and half of them fall on the last credential page.
+  With the 20 000 erase cycles the EFM32HG datasheet gives (as we
+  remember it; not checked against the datasheet here), that page wears
+  out after about 40 000 such operations.  State
   records are read back after writing.  If one does not take (worn out
   flash), the key falls back to what flash holds and refuses the
   operation: no PIN attempt and no signature without a stored record.
 * RAM: the CTAPHID thread has a 2560-byte stack; its computed worst case
-  is about 2100 bytes plus a 36-byte exception frame.  That area is
+  is about 2100 bytes plus a 36-byte exception frame (from
+  `-fcallgraph-info=su`: the thread function, ctap2_process,
+  getAssertion and then, equally deep, either the ECDH of hmac-secret or
+  the ECDSA signature).  The enumeration state of
+  getNextAssertion and credential management is shared (40 bytes); it
+  points at a slot in flash.  That area is
   overwritten after every request.  Request and response buffers are 1025 and
   576 bytes.  Stack sizes and depths are listed in `tomu-fido2.ld`; RAM is
   full, so anything that needs more stack has to take it from somewhere.

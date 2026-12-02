@@ -70,10 +70,13 @@ int ctr_next (void);
 
 /*
  * Resident (discoverable) credential.  One slot is a quarter of a page.
+ * The credential ID is not stored, only its nonce: the tag is derived
+ * again when it is needed (see cred_derive).
  */
 #define RK_UID_MAX      64
 #define RK_NAME_MAX     44
 #define RK_DISP_MAX     40
+#define RK_RP_ID_MAX    32      /* RP IDs are truncated as CTAP 2.1 says */
 
 /*
  * Toboot looks for a firmware header at offset 0x94 of every flash page,
@@ -90,11 +93,15 @@ struct rk
 {
   uint32_t marker;              /* erased / RK_VALID / 0 = deleted */
   uint8_t rp_id_hash[HASH_SIZE];
-  uint8_t cred_id[CRED_ID_SIZE];
+  uint8_t nonce[NONCE_SIZE];    /* credential ID = tag || nonce */
   uint8_t uid_len;
   uint8_t name_len;
   uint8_t disp_len;
-  uint8_t reserved;
+  uint8_t rp_id_len : 6;        /* up to RK_RP_ID_MAX */
+  /* credProtect level 1..3; 0 (never written) makes the slot invalid.
+     Set by the firmware from a checked value, not host data as such. */
+  uint8_t cred_protect : 2;
+  uint8_t rp_id[RK_RP_ID_MAX];  /* for credential management only */
   uint8_t name[RK_NAME_MAX];
   uint32_t guard;               /* always 0, see TOBOOT_HEADER_OFFSET */
   uint8_t uid[RK_UID_MAX];
@@ -104,12 +111,27 @@ struct rk
 _Static_assert (offsetof (struct rk, guard) == TOBOOT_HEADER_OFFSET,
                 "guard word is not where Toboot looks for a header");
 _Static_assert (sizeof (struct rk) == 256, "struct rk size");
+_Static_assert (RK_RP_ID_MAX < 64, "rp_id_len has 6 bits");
 
-/* Next valid slot after PREV (NULL to start) for RP_ID_HASH. */
+/* Next valid slot after PREV (NULL to start) for RP_ID_HASH (NULL: for
+   any RP). */
 const struct rk *rk_find (const struct rk *prev, const uint8_t *rp_id_hash);
 /* Store RK, replacing a credential of the same RP and user.  The marker
-   is set by this function.  Returns 0, or -1 when the store is full. */
+   is set by this function.  Returns 0, -1 when the store is full, -2 if
+   the record does not read back. */
 int rk_store (struct rk *rk);
+/* credProtect level of a stored credential, 1..3 (0 is an invalid slot). */
+#define rk_protect(p) ((p)->cred_protect)
+/* Garbage collection; call before deleting credentials, so that no
+   credential is left twice by an interrupted earlier collection.
+   Returns 0, or -1 if worn out flash stopped it. */
+int rk_gc (void);
+/* Delete the credential in slot P and overwrite its record.  Returns 0
+   if it is gone from flash. */
+int rk_remove (const struct rk *p);
+/* How many credentials can be stored: one page's worth of slots less
+   than there are (see rk_store).  RK_PAGES must be 2 or more. */
+unsigned rk_capacity (void);
 
 /* Generate the device key on first boot, load the state. */
 void store_init (void);
@@ -122,11 +144,29 @@ void store_reset (void);
  * so nothing has to be stored for non-resident credentials.  The scheme
  * is shared by U2F and CTAP2.
  */
-int cred_new (const uint8_t *app_id, uint8_t *cred_id, uint8_t *priv);
-int cred_recover (const uint8_t *app_id, const uint8_t *cred_id,
-                  uint32_t cred_id_len, uint8_t *priv);
-/* hmac-secret CredRandom for a credential, separate for UV / no UV. */
-void cred_random (const uint8_t *cred_id, uint8_t uv, uint8_t *out);
+/* Kinds of credential: the domain of its key derivation. */
+#define CRED_PLAIN      0       /* non-resident, credProtect 1 or 2 */
+#define CRED_UV         3       /* non-resident, credProtect 3 */
+/* resident with credProtect level L (1..3): valid while its slot exists */
+#define CRED_RK(l)      (0x10 | (l))
+/* Make a credential of KIND: random nonce, ID and private key. */
+int cred_new (const uint8_t *app_id, uint8_t kind, uint8_t *cred_id,
+              uint8_t *priv);
+/* Private key and tag of the credential NONCE of KIND for APP_ID. */
+void cred_derive (const uint8_t *app_id, const uint8_t *nonce, uint8_t kind,
+                  uint8_t *priv, uint8_t *tag);
+/* cred_derive for the resident credential in slot P. */
+void rk_derive (const struct rk *p, uint8_t *priv, uint8_t *tag);
+/* Check a CRED_ID_SIZE credential ID presented for APP_ID and derive its
+   private key.  Returns its credProtect level (1..3), or -1 if it is not
+   a credential of this device for APP_ID or a resident credential that
+   no longer exists.  *RK (RK may be NULL) is set to the slot of a
+   resident credential, else NULL. */
+int cred_check (const uint8_t *app_id, const uint8_t *cred_id, uint8_t *priv,
+                const struct rk **rk);
+/* hmac-secret CredRandom for the credential with TAG (the first half of
+   its ID), separate for UV / no UV.  OUT may be TAG. */
+void cred_random (const uint8_t *tag, uint8_t uv, uint8_t *out);
 
 /* Helpers */
 int rng (uint8_t *buf, size_t size);

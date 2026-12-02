@@ -50,6 +50,7 @@
 #define CTAP2_ERR_PIN_NOT_SET           0x35
 #define CTAP2_ERR_PIN_REQUIRED          0x36
 #define CTAP2_ERR_PIN_POLICY_VIOLATION  0x37
+#define CTAP2_ERR_INVALID_SUBCOMMAND    0x3e
 #define CTAP1_ERR_OTHER                 0x7f
 
 void ctap2_init (void);
@@ -65,17 +66,22 @@ uint32_t ctap2_process (const uint8_t *req, uint32_t req_len,
 /*
  * Provided by the transport: block until the user touches the device,
  * sending keepalives meanwhile.  Only a touch made after this call counts.
- * Returns CTAP2_OK, CTAP2_ERR_KEEPALIVE_CANCEL or
- * CTAP2_ERR_USER_ACTION_TIMEOUT.
+ * ALERT (UP_ALERT) asks for the touch with both LEDs, for the requests
+ * which wipe the key or set its first PIN; otherwise (UP_NORMAL) green.
+ * The LEDs are back to the normal pattern when it returns.  Returns
+ * CTAP2_OK, CTAP2_ERR_KEEPALIVE_CANCEL or CTAP2_ERR_USER_ACTION_TIMEOUT.
  */
-uint8_t ctap_wait_up (void);
+#define UP_NORMAL       0
+#define UP_ALERT        1
+uint8_t ctap_wait_up (uint8_t alert);
 
 /* Non-zero while authenticatorReset is permitted (shortly after power
    up).  Cleared by the main thread. */
 extern uint8_t ctap_reset_allowed;
 
 /*
- * Lifetime of the authenticatorGetNextAssertion state in half seconds,
+ * Lifetime of the state of an enumeration (authenticatorGetNextAssertion,
+ * the GetNext sub-commands of credential management) in half seconds,
  * counted down by the main thread.  The transport also clears it when it
  * dispatches anything but a CBOR message on the same channel.  That keeps
  * well-behaved clients apart; it is no protection against a hostile one,

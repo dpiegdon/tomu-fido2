@@ -29,7 +29,7 @@ CTAP    = ctap2.c store.c cbor.c aes.c
 FW_OBJ  = $(addprefix $(OUT)/fw_,$(CRYPTO:.c=.o) $(CTAP:.c=.o))
 HOST_OBJ = $(OUT)/hostlib.o
 
-all: $(OUT)/direct hid
+all: $(OUT)/direct hid $(OUT)/fidoshim.so $(OUT)/storecheck
 
 $(OUT):
 	mkdir -p $(OUT)
@@ -73,6 +73,29 @@ $(OUT)/hidsim.o: stubs/chopstx.h $(FW)/usb-hid.h $(FW)/u2f-hid.h $(FW)/ctap2.h
 $(OUT)/hidsim: $(OUT)/hidsim.o $(HOST_OBJ) $(FW_OBJ) $(HID_OBJ)
 	$(CC) $(LDFLAGS) $^ -lpthread -o $@
 
+# Model-based check of the resident credential store (storecheck.c):
+# a bounded run in "make test" (tests/test_storecheck.py), a long one in
+# "make stress".
+# Built without sanitizers, for speed: it has an oracle of its own.
+SC_CFLAGS = -g -O2 -Wall -Wextra -Wno-unused-parameter -DHOST_BUILD \
+            -Istubs -I$(FW)
+SC_SRC    = $(FW)/store.c $(addprefix $(FW)/,$(CRYPTO)) hostlib.c storecheck.c
+SC_OBJ    = $(addprefix $(OUT)/sc_,$(notdir $(SC_SRC:.c=.o)))
+$(OUT)/sc_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) Makefile | $(OUT)
+	$(CC) $(SC_CFLAGS) -w -c $< -o $@
+$(OUT)/sc_%.o: %.c hostlib.h $(wildcard $(FW)/*.h) Makefile | $(OUT)
+	$(CC) $(SC_CFLAGS) -c $< -o $@
+$(OUT)/storecheck: $(SC_OBJ)
+	$(CC) $^ -o $@
+
+stress: $(OUT)/storecheck
+	./stress.sh
+
+# LD_PRELOAD shim that points unmodified libfido2 programs (ssh-keygen,
+# fido2-token) at the simulator; used by tests/test_openssh.py.
+$(OUT)/fidoshim.so: fidoshim.c Makefile | $(OUT)
+	$(CC) -shared -fPIC -O1 -Wall -Wextra -o $@ $< -ldl
+
 test: all
 	./run_tests.sh
 
@@ -82,4 +105,4 @@ test-serial: all
 clean:
 	rm -rf $(OUT)
 
-.PHONY: all hid test test-serial clean
+.PHONY: all hid test test-serial stress clean

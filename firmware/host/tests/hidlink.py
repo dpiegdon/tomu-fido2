@@ -155,6 +155,10 @@ class HidSim:
     def touch_after(self, n_keepalives):
         self.ctl("k", n_keepalives)
 
+    def leds(self):
+        """The LEDs that signal now: 1 red, 2 green, 3 both."""
+        return self.ctl("L")
+
     def reset_allowed(self, v):
         self.ctl("r", v)
 

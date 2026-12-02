@@ -9,7 +9,7 @@ from fido2.ctap2.pin import ClientPin
 from fido2.ctap import CtapError
 
 from harness import DirectDevice, TOUCH, TIMEOUT, CANCEL
-from harness import Direct
+from harness import Direct, capacity
 from util import *
 
 
@@ -37,10 +37,11 @@ def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
     assert set(r.keys()) == {1, 2, 3, 4, 5, 6}
-    assert "FIDO_2_0" in r[1] and "U2F_V2" in r[1]
-    assert r[2] == ["hmac-secret"]
+    assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE"]
+    assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
-    assert r[4] == {"rk": True, "up": True, "clientPin": False}
+    assert r[4] == {"rk": True, "up": True, "clientPin": False,
+                    "credentialMgmtPreview": True}
     assert r[5] == 1024
     assert r[6] == [1]
     # fido2 parses it in strict (canonical) mode
@@ -56,7 +57,8 @@ def test_get_info(dev):
 
 def test_unknown_command_and_empty(dev):
     assert dev.raw(b"") == bytes([INVALID_LENGTH])
-    for cmd in (0, 3, 5, 9, 0x0a, 0x40, 0x41, 0xff):
+    # 0x0a is CTAP 2.1 credential management: only the 0x41 prototype
+    for cmd in (0, 3, 5, 9, 0x0a, 0x40, 0x42, 0xff):
         assert dev.raw(bytes([cmd])) == bytes([INVALID_COMMAND])
 
 
@@ -134,7 +136,7 @@ def test_make_credential_unknown_keys_ext(dev):
     p[7] = {"foo": True, "rk": False}
     st, r = dev.cbor(MC, p)
     assert st == OK
-    check_mc(r, "example.com", p[1])
+    check_mc(r, "example.com", p[1], UP | AT | ED, {"credProtect": 2})
 
 
 def test_exclude_list(dev):
@@ -277,12 +279,14 @@ def test_rk_discover(rkdev):
 
 def test_rk_multiple_accounts(rkdev):
     d = rkdev
-    n = min(3, 4 * d.rk_pages)
+    cap = capacity(d.rk_pages)
+    n = max(1, min(3, cap - 1))
     creds = {}
     for i in range(n):
         cid, pub, _ = make_ok(d, rk=True, user=b"user%d" % i)
         creds[cid] = (pub, b"user%d" % i)
-    make_ok(d, rk=True, rp="other.example", user=b"user0")
+    if cap > n:
+        make_ok(d, rk=True, rp="other.example", user=b"user0")
     cdh = rand()
     st, r = d.cbor(GA, ga_params(cdh=cdh))
     assert st == OK
@@ -315,11 +319,12 @@ def test_gna_state(dev):
     st, r = dev.cbor(GA, ga_params())
     dev.reboot()
     assert dev.cbor(GNA)[0] == NOT_ALLOWED
-    # Discovery always needs a touch: "up": false is refused outright,
-    # and leaves nothing for getNextAssertion.
+    # "up": false discovers without a touch (OpenSSH's key lookup), and
+    # the sequence continues without one either.
     dev.touch(TIMEOUT)
-    assert dev.cbor(GA, ga_params(up=False))[0] == UNSUPPORTED_OPTION
-    assert dev.cbor(GNA)[0] == NOT_ALLOWED
+    st, r = dev.cbor(GA, ga_params(up=False))
+    assert st == OK and r[5] == 3 and r[2][32] == 0
+    assert dev.cbor(GNA)[0] == OK
     dev.touch(TOUCH)
 
 
@@ -350,17 +355,16 @@ def test_rk_replace_same_user(rkdev):
     d = rkdev
     c1, p1, _ = make_ok(d, rk=True, user=b"same")
     c2, p2, _ = make_ok(d, rk=True, user=b"same")
-    other, _, _ = make_ok(d, rk=True, user=b"samf") if d.rk_pages > 1 \
-        else (None, None, None)
+    other, _, _ = make_ok(d, rk=True, user=b"samf")
     st, r = d.cbor(GA, ga_params())
     ids = [r[1]["id"]]
     for _ in range(r.get(5, 1) - 1):
         ids.append(d.cbor(GNA)[1][1]["id"])
     assert c1 not in ids and c2 in ids
-    assert len(ids) == (2 if other else 1)
-    # A replaced resident credential stays usable with an allowList:
-    # credential keys are derived, not stored (design property).
-    assert d.cbor(GA, ga_params(allow=[c1]))[0] == OK
+    assert len(ids) == 2
+    # The replaced credential is revoked: its ID is no longer accepted.
+    assert d.cbor(GA, ga_params(allow=[c1]))[0] == NO_CREDENTIALS
+    assert d.cbor(GA, ga_params(allow=[c2]))[0] == OK
 
 
 def test_rk_user_id_prefix_not_confused(dev):
@@ -373,7 +377,7 @@ def test_rk_user_id_prefix_not_confused(dev):
 
 def test_rk_store_full(rkdev):
     d = rkdev
-    cap = 4 * d.rk_pages
+    cap = capacity(d.rk_pages)
     creds = []
     for i in range(cap):
         cid, pub, _ = make_ok(d, rk=True, user=b"u%d" % i)
@@ -404,28 +408,20 @@ def count_rk(d, rp="example.com"):
 def test_rk_churn_keeps_capacity(rkdev):
     """Re-registering an account many times must not eat the store."""
     d = rkdev
-    cap = 4 * d.rk_pages
-    if cap == 4:
-        # Single page: dead slots can only be reclaimed once the page holds
-        # nothing valid, so one account can be replaced 3 times.  Reported
-        # limitation of RK_PAGES=1.
-        for i in range(4):
-            assert make(d, rk=True, user=b"churn")[0] == OK
-        assert make(d, rk=True, user=b"churn")[0] == KEY_STORE_FULL
-        assert count_rk(d) == 1
-        return
+    cap = capacity(d.rk_pages)
     for churn in (1, cap - 1, cap + 1, 3 * cap + 2):
         assert d.cbor(RESET)[0] == OK
         for i in range(churn):
             st, _, _ = make(d, rk=True, user=b"churn")
             assert st == OK, "replacement %d failed: %#x" % (i, st)
             assert count_rk(d) == 1
-        # Interleave replacements of other accounts while filling up.
+        # Interleave replacements of other accounts while filling up;
+        # a replacement works while there are fewer than CAP.
         for i in range(cap - 1):
             st, _, _ = make(d, rk=True, user=b"u%d" % i)
             assert st == OK, "churn %d: account %d of %d: %#x" % (
                 churn, i + 2, cap, st)
-            if i < cap - 5:   # dead slots are reclaimed while room remains
+            if i + 2 < cap:
                 assert make(d, rk=True, user=b"u%d" % i)[0] == OK
         assert count_rk(d) == cap
         assert make(d, rk=True, user=b"overflow")[0] == KEY_STORE_FULL
@@ -435,13 +431,14 @@ def test_rk_churn_keeps_capacity(rkdev):
 
 def test_rk_replace_when_full(rkdev):
     """Store completely full of valid credentials: re-registering one
-    account.  Reported design limit: KEY_STORE_FULL, old one intact."""
+    account.  Design limit: KEY_STORE_FULL, old one intact; deleting
+    another account first makes room."""
     d = rkdev
-    cap = 4 * d.rk_pages
+    cap = capacity(d.rk_pages)
     for i in range(cap):
         make_ok(d, rk=True, user=b"u%d" % i)
     st, _, _ = make(d, rk=True, user=b"u0")
-    assert st in (OK, KEY_STORE_FULL)
+    assert st == KEY_STORE_FULL
     assert count_rk(d) == cap
 
 
@@ -708,7 +705,7 @@ def test_pin_hides_discoverable(dev):
     check_ga(r, "example.com", cdh, pub, UP | UV)
     # allowList still works without PIN, and reveals no names
     st, r = dev.cbor(GA, ga_params(allow=[cid]))
-    assert st == OK and 4 not in r
+    assert st == OK and r[4] == {"id": b"hidden"}
 
 
 # ---------------------------------------------------------------------------
@@ -1160,20 +1157,29 @@ def header_words(path):
     return [img[p + 0x94:p + 0x98] for p in range(0, len(img), 1024)]
 
 
-@pytest.mark.parametrize("rk_pages", [1, 2, 4])
+@pytest.mark.parametrize("rk_pages", [2, 4])
 def test_host_data_never_lands_on_the_toboot_header(tmp_path, rk_pages):
     path = str(tmp_path / "flash.bin")
     d = Direct(rk_pages=rk_pages, flash=path)
     try:
         hostile = TOBOOT_MAGIC * 16             # 64 bytes of magic
         text = (TOBOOT_MAGIC * 16).decode("latin-1").encode("utf-8")
+        # The RP ID is stored too (for credential management), as sent or
+        # truncated.
+        # (The magic bytes are not valid UTF-8, and as text they contain
+        # U+0090, a control character: such RP IDs are refused.)
+        rps = ["\xb2pp\x90" * 8, "\xb2pp\x90" * 16,
+               "\xb2pp\x90:" + "\xb2pp\x90" * 10, "\xb2pp" * 20]
         # Fill every slot, churn so that garbage collection moves records,
         # with the magic in every field the host controls.
         for round_ in range(3):
             for i in range(4 * rk_pages):
                 uid = hostile[:60] + bytes([round_, i]) + hostile[:2]
-                st, r, p = make(d, rk=True, user=uid)
-                assert st in (OK, KEY_STORE_FULL), hex(st)
+                st, r, p = make(d, rk=True, user=uid, rp=rps[i % 4],
+                                name="\xb2pp\x90" * 16,
+                                display="\xb2pp\x90" * 16)
+                assert st in (OK, KEY_STORE_FULL) or \
+                    (st == INVALID_PARAMETER and i % 4 < 3), hex(st)
         st, r = d.cbor(MC, {1: rand(), 2: {"id": "example.com"},
                             3: {"id": hostile, "name": "\xb2pp\x90" * 16,
                                 "displayName": "\xb2pp\x90" * 16},

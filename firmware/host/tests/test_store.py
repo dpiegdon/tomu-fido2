@@ -10,7 +10,7 @@ import struct
 
 import pytest
 
-from harness import Direct, PowerLoss, TOUCH
+from harness import Direct, PowerLoss, TOUCH, RK_LAYOUT, rk_fields, capacity
 from util import *
 
 RK_VALID = 0x32464B52
@@ -201,15 +201,34 @@ def test_power_loss_set_pin_and_reset(tmp_path):
 # ---------------------------------------------------------------------------
 # Resident key store at the store level
 
-def slot_bytes(rp, uid, cid):
+def slot_bytes(rp, uid, nonce):
     """struct rk as store.h lays it out (the guard word sits at 0x94)."""
-    b = struct.pack("<I", RK_VALID) + rp + cid
-    b += bytes([len(uid), 4, 0, 0])
+    b = struct.pack("<I", RK_VALID) + rp + nonce
+    b += bytes([len(uid), 4, 0, 2 | 1 << 6])   # uid, name, display, RP ID
+                                                # (+ credProtect 1)
+    b += b"rp".ljust(32, b"\0")
     b += b"name".ljust(44, b"\0")
     b += b"\0" * 4                      # guard
     b += uid.ljust(64, b"\0") + b"\0" * 40
     assert len(b) == 256 and b[0x94:0x98] == b"\0" * 4
+    f = rk_fields(b)
+    assert f["uid"] == uid and f["nonce"] == nonce and f["rp_id"] == b"rp"
     return b
+
+
+def test_slot_layout():
+    """The fields tile the 256-byte slot; only the always-zero guard word
+    covers the offset where Toboot looks for a header, every field that
+    holds host data (user, names, RP ID) stays clear of it."""
+    spans = sorted(RK_LAYOUT.values())
+    end = 0
+    for o, n in spans:
+        assert o == end, "gap or overlap at %#x" % o
+        end = o + n
+    assert end == 256
+    for k, (o, n) in RK_LAYOUT.items():
+        covers = o <= 0x94 < o + n or o < 0x98 <= o + n
+        assert covers == (k == "guard"), k
 
 
 def check_slots(d, attempted):
@@ -223,31 +242,31 @@ def check_slots(d, attempted):
 
 
 def test_rk_store_level_basic(tmp_path):
-    for pages in (1, 2, 4):
+    for pages in (2, 4):
         d = Direct(rk_pages=pages, tmpdir=str(tmp_path))
         try:
             rp = h("rp")
-            cap = 4 * pages
+            cap = capacity(pages)
+            assert d.rk_capacity() == cap
             for i in range(cap):
-                assert d.rk_store(rp, b"u%d" % i, h(b"%d" % i) * 2) == 0
-            assert d.rk_store(rp, b"x", rand(64)) == -1
+                assert d.rk_store(rp, b"u%d" % i, h(b"%d" % i)) == 0
+            assert d.rk_store(rp, b"x", rand(32)) == -1
             assert len(d.rk_valid()) == cap
         finally:
             d.stop()
 
 
-@pytest.mark.parametrize("pages", [1, 2, 3])
-@pytest.mark.parametrize("mode", [0, 1])
+@pytest.mark.parametrize("pages", [2, 3])
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
 def test_power_loss_rk(tmp_path, pages, mode):
     """rk_store (with replacement and garbage collection) and store_reset
     interrupted at random flash operations."""
     d = Direct(rk_pages=pages, tmpdir=str(tmp_path))
     rng = random.Random(pages * 10 + mode)
     rp = h("rp.example")
-    cap = 4 * pages
-    # Leave a page of room when there are several pages, so that
-    # replacements keep working (see report: near-full store limitation).
-    users = [b"user%d" % i for i in range(max(2, cap - 4))]
+    # One account less than the capacity, so that replacements have room
+    # (a single page holds one credential: replacing it is refused).
+    users = [b"user%d" % i for i in range(max(1, capacity(pages) - 1))]
     attempted = set()
     confirmed = {}               # uid -> slot bytes
     # An interrupted replacement can leave the old and the new record both
@@ -272,9 +291,10 @@ def test_power_loss_rk(tmp_path, pages, mode):
                 seen = check_slots(d, attempted)
                 if done:
                     assert not seen
-                # all or nothing
-                assert not seen or len(seen) == sum(
-                    1 for _ in confirmed), (done, len(seen))
+                # all or nothing (stale: old copies an interrupted
+                # replacement left besides the new one)
+                assert not seen or set(seen) == set(confirmed.values()) | \
+                    {v for v in stale.values() if v in seen}, (done, len(seen))
                 if not seen:
                     confirmed = {}
                     stale = {}
@@ -283,12 +303,13 @@ def test_power_loss_rk(tmp_path, pages, mode):
                 continue
             uid = rng.choice(users)
             gen += 1
-            cid = h(b"%s/%d" % (uid, gen)) * 2
-            sb = slot_bytes(rp, uid, cid)
+            nonce = h(b"%s/%d" % (uid, gen))
+            sb = slot_bytes(rp, uid, nonce)
             attempted.add(sb)
-            d.powerfail(rng.randrange(0, 90), mode)
+            # 64 words per record, 63 more to wipe a replaced one
+            d.powerfail(rng.randrange(0, 200), mode)
             try:
-                r = d.rk_store(rp, uid, cid)
+                r = d.rk_store(rp, uid, nonce)
                 d.powerfail(-1)
                 lost = False
             except PowerLoss:
@@ -297,7 +318,7 @@ def test_power_loss_rk(tmp_path, pages, mode):
             seen = check_slots(d, attempted)
             by_uid = {}
             for raw in seen:
-                u = raw[152:152 + raw[100]]
+                u = rk_fields(raw)["uid"]
                 by_uid.setdefault(u, set()).add(raw)
             if not lost:
                 if r == 0:
@@ -333,5 +354,74 @@ def test_power_loss_rk(tmp_path, pages, mode):
         print("pages %d mode %d: %d losses, %d resets, %d duplicates" % (
             pages, mode, losses, resets, dups))
         assert losses > 100
+    finally:
+        d.stop()
+
+
+# ---------------------------------------------------------------------------
+# Capacity: whenever fewer credentials than the capacity are stored, a new
+# one can be stored, for any history of stores, replacements, deletions and
+# power losses.
+
+@pytest.mark.parametrize("pages", [2, 3, 8])
+@pytest.mark.parametrize("losses", [False, True])
+def test_capacity_holds_under_churn(tmp_path, pages, losses):
+    d = Direct(rk_pages=pages, tmpdir=str(tmp_path))
+    rng = random.Random(pages * 100 + losses)
+    cap = capacity(pages)
+    assert d.rk_capacity() == cap
+    rps = [h("rp%d" % i) for i in range(3)]
+    stores = refused = deletes = lost = 0
+    try:
+        for trial in range(1200 if pages < 8 else 2000):
+            valid = d.rk_valid()
+            unique = {(rp, n) for _, rp, _, n in valid}
+            accounts = {(rp, u) for _, rp, u, _ in valid}
+            fail = losses and rng.random() < 0.3
+            if fail:
+                d.powerfail(rng.randrange(0, 260), rng.randrange(4))
+            try:
+                if valid and rng.random() < 0.4:
+                    # as deleteCredential does (garbage collection first)
+                    d.rk_delete_cred(rng.choice(valid)[3])
+                    deletes += 1
+                else:
+                    rp = rng.choice(rps)
+                    uid = b"u%d" % rng.randrange(cap + 3)
+                    r = d.rk_store(rp, uid, rand(32))
+                    if not fail:
+                        # refused exactly when the capacity is reached
+                        # (a replacement needs room for a moment, too)
+                        assert (r == 0) == (len(unique) < cap), (
+                            trial, r, len(unique), cap, len(valid))
+                    stores += r == 0
+                    refused += r != 0
+                d.powerfail(-1)
+            except PowerLoss:
+                lost += 1
+            if trial % 400 == 399:
+                d.restart()
+        print("pages %d: %d stores, %d refused, %d deletes, %d losses"
+              % (pages, stores, refused, deletes, lost))
+        assert refused and stores > 100 and (lost > 50 or not losses)
+    finally:
+        d.stop()
+
+
+@pytest.mark.parametrize("pages", [2, 8])
+def test_full_delete_store(tmp_path, pages):
+    """The case the review found: full store, delete one, store one."""
+    d = Direct(rk_pages=pages, tmpdir=str(tmp_path))
+    try:
+        cap = capacity(pages)
+        for i in range(cap):
+            assert d.rk_store(h("rp%d" % i), b"u", rand(32)) == 0
+        assert d.rk_store(h("x"), b"u", rand(32)) == -1
+        for k in range(3 * cap):
+            valid = d.rk_valid()
+            assert len(valid) == cap
+            assert d.rk_remove(valid[k % cap][0]) == 0
+            assert d.rk_store(h("n%d" % k), b"u", rand(32)) == 0
+            assert d.rk_store(h("x"), b"u", rand(32)) == -1
     finally:
         d.stop()

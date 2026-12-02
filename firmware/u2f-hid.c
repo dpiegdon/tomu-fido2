@@ -370,8 +370,8 @@ u2f_send_keepalive (struct u2f_hid *u2f, uint8_t status)
  * serving other channels meanwhile.  Only u2f->frame is used, the
  * request (u2f->msg) and response (u2f->resp) buffers are left alone.
  */
-uint8_t
-ctap_wait_up (void)
+static uint8_t
+wait_up (void)
 {
   struct u2f_hid *u2f = &u2f_hid;
   uint32_t polls;
@@ -428,6 +428,19 @@ ctap_wait_up (void)
   return CTAP2_ERR_USER_ACTION_TIMEOUT;
 }
 
+/* The colours are decided here, by the code that asks for the touch,
+   and nothing else selects both LEDs or leaves them selected. */
+uint8_t
+ctap_wait_up (uint8_t alert)
+{
+  uint8_t err;
+
+  led_select = alert ? LED_RED | LED_GREEN : LED_GREEN;
+  err = wait_up ();
+  led_select = LED_GREEN;
+  return err;
+}
+
 /* Process the complete message in u2f->msg and send the response. */
 /* Overwrite the stack area the request handlers used: it held private
    keys, shared secrets and the PIN.  The deepest handler path reaches
@@ -448,8 +461,9 @@ u2f_dispatch (struct u2f_hid *u2f)
 {
   uint32_t resp_len;
 
-  /* authenticatorGetNextAssertion continues a request: only the client
-     which made it may do that, and only right away. */
+  /* authenticatorGetNextAssertion and the GetNext sub-commands of
+     credential management continue a request: only the client which
+     made it may do that, and only right away. */
   if (u2f->cmd != CTAPHID_CBOR || u2f->cid != u2f->cbor_cid)
     ctap_next_ttl = 0;
 
@@ -467,9 +481,9 @@ u2f_dispatch (struct u2f_hid *u2f)
       case CTAPHID_CBOR:
         u2f->aborted = 0;
         u2f->cbor_cid = u2f->cid;
-        /* Green for FIDO2; both LEDs for the one request which wipes
-           the token. */
-        led_select = u2f->msg[0] == 0x07 ? LED_RED | LED_GREEN : LED_GREEN;
+        /* Green for FIDO2 (ctap_wait_up () chooses both LEDs for the
+           touches that wipe the key or set its first PIN). */
+        led_select = LED_GREEN;
         /* The elliptic curve work takes a second or two on this CPU:
            tell the host right away that we are alive. */
         u2f_send_keepalive (u2f, KEEPALIVE_PROCESSING);

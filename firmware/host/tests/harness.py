@@ -37,6 +37,31 @@ class DeviceCrash(Exception):
     pass
 
 
+# struct rk (store.h): offset, length
+RK_LAYOUT = dict(marker=(0, 4), rp_id_hash=(4, 32), nonce=(36, 32),
+                 uid_len=(68, 1), name_len=(69, 1), disp_len=(70, 1),
+                 rp_id_len=(71, 1), rp_id=(72, 32), name=(104, 44),
+                 guard=(0x94, 4), uid=(152, 64), disp=(216, 40))
+
+
+def capacity(rk_pages):
+    """rk_capacity (): one page's worth of slots in reserve (RK_PAGES is
+    2 or more)."""
+    return 4 * (rk_pages - 1)
+
+
+def rk_fields(raw):
+    """Decode a raw 256-byte slot."""
+    assert len(raw) == 256
+    f = {k: raw[o:o + n] for k, (o, n) in RK_LAYOUT.items()}
+    # rp_id_len: 6 bits, the top 2 are the reserved credProtect level
+    f["cred_protect"] = f["rp_id_len"][0] >> 6
+    for k in ("uid", "name", "disp", "rp_id"):
+        n = f[k + "_len"][0] & (0x3f if k == "rp_id" else 0xff)
+        f[k] = f[k][:n]
+    return f
+
+
 class Direct:
     def __init__(self, rk_pages=4, flash=None, tmpdir=None):
         if flash is None:
@@ -127,8 +152,18 @@ class Direct:
     def powerfail(self, after, mode=0):
         self._op(b"P", struct.pack("<qB", after, mode))
 
+    def next_ttl(self, v):
+        """Set what is left of an enumeration's lifetime (half seconds);
+        0 = what the main thread does after 30 s."""
+        self._op(b"T", bytes([v]))
+
     def reset_allowed(self, v):
         self._op(b"A", bytes([v]))
+
+    def op_budget(self, n):
+        """Flash operations allowed before the operation counts as not
+        terminating (reported as PowerLoss); -1 disables."""
+        self._op(b"L", struct.pack("<q", n))
 
     def worn(self, v):
         """Worn out flash: programming silently has no effect."""
@@ -146,7 +181,7 @@ class Direct:
         writes, erases, upcalls = struct.unpack("<QQI", b[32:52])
         return dict(seq=seq, ctr=ctr, pin_hash=pin_hash, retries=retries,
                     pin_set=pin_set, writes=writes, erases=erases,
-                    upcalls=upcalls)
+                    upcalls=upcalls, alert=b[52])
 
     # -- store level ------------------------------------------------------
     def inc(self, n):
@@ -155,9 +190,9 @@ class Direct:
     def set_pin_state(self, pin_hash, retries, pin_set):
         self._op(b"X", b"p" + pin_hash + bytes([retries, pin_set]))
 
-    def rk_store(self, rp_hash, uid, cid):
-        assert len(cid) == 64
-        r = self._op(b"X", b"k" + rp_hash + bytes([len(uid)]) + uid + cid)
+    def rk_store(self, rp_hash, uid, nonce):
+        assert len(nonce) == 32
+        r = self._op(b"X", b"k" + rp_hash + bytes([len(uid)]) + uid + nonce)
         return struct.unpack("<i", r)[0]
 
     def rk_slots(self):
@@ -172,15 +207,37 @@ class Direct:
         return out
 
     def rk_valid(self):
+        """[(index, rp_id_hash, user id, nonce)] of the valid slots"""
         res = []
         for idx, marker, raw in self.rk_slots():
             if marker == 0x32464b52:
-                rp = raw[4:36]
-                cid = raw[36:100]
-                uid_len = raw[100]
-                uid = raw[152:152 + uid_len]      # after name and guard
-                res.append((idx, rp, uid, cid))
+                s = rk_fields(raw)
+                res.append((idx, s["rp_id_hash"], s["uid"], s["nonce"]))
         return res
+
+    def rk_gc(self):
+        self._op(b"X", b"g")
+
+    def rk_delete_cred(self, nonce):
+        """Delete a credential as deleteCredential does: garbage
+        collection first, then every slot with that nonce."""
+        self.rk_gc()
+        for idx, _, _, n in self.rk_valid():
+            if n == nonce:
+                assert self.rk_remove(idx) == 0
+
+    def rk_capacity(self):
+        return struct.unpack("<I", self._op(b"X", b"c"))[0]
+
+    def rk_remove(self, idx):
+        """rk_remove () on slot IDX; 0 if it is gone."""
+        r = self._op(b"X", b"x" + struct.pack("<I", idx))
+        return struct.unpack("<i", r)[0]
+
+    def rk_write_raw(self, idx, raw):
+        """Program 256 raw bytes into slot IDX (flash semantics apply)."""
+        assert len(raw) == 256
+        self._op(b"X", b"w" + struct.pack("<I", idx) + raw)
 
     def store_reset(self):
         self._op(b"X", b"r")

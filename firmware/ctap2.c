@@ -3,7 +3,9 @@
  *
  * Implements CTAP 2.0: authenticatorMakeCredential, GetAssertion,
  * GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1) and Reset, plus
- * the hmac-secret extension.  ES256 only, "packed" self attestation.
+ * the hmac-secret extension, the CTAP 2.1 credProtect extension and the
+ * CTAP 2.1 prototype ("FIDO_2_1_PRE") of authenticatorCredentialManagement.
+ * ES256 only, "packed" self attestation.
  *
  * Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
  *
@@ -40,6 +42,7 @@
 #define CMD_CLIENT_PIN          0x06
 #define CMD_RESET               0x07
 #define CMD_GET_NEXT_ASSERTION  0x08
+#define CMD_CRED_MGMT           0x41    /* prototype, see cred_mgmt () */
 
 /* authenticatorData flags */
 #define AD_UP   0x01
@@ -97,6 +100,7 @@ struct req
   uint32_t salt_len;
   uint32_t pin_proto;
   uint16_t flags;
+  uint8_t prot;                 /* credProtect requested, 0 if not */
   uint8_t rp_id_hash[HASH_SIZE];
 };
 
@@ -108,12 +112,13 @@ static const uint8_t aaguid[16] = {
 /* authenticatorGetInfo response, split around the clientPin value. */
 static const char info_a[] =
   "\xa6"
-  "\x01\x82\x66" "U2F_V2" "\x68" "FIDO_2_0"
-  "\x02\x81\x6b" "hmac-secret"
+  "\x01\x83\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
+  "\x02\x82\x6b" "credProtect" "\x6b" "hmac-secret"
   "\x03\x50"
   "\x94\x15\x16\xfd\x44\xfe\xda\x7a\xa5\xcd\x1a\x1c\x73\xbe\x58\xda"
-  "\x04\xa3\x62" "rk" "\xf5\x62" "up" "\xf5\x69" "clientPin";
+  "\x04\xa4\x62" "rk" "\xf5\x62" "up" "\xf5\x69" "clientPin";
 static const char info_b[] =
+  "\x75" "credentialMgmtPreview" "\xf5"
   "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
   "\x06\x81\x01";               /* pinProtocols: [1] */
 
@@ -122,18 +127,25 @@ static uint8_t ka_priv[KEY_SIZE];       /* key agreement key */
 static uint8_t pin_token[32];
 static uint8_t pin_fails;               /* consecutive mismatches */
 
-/* authenticatorGetNextAssertion state */
+/*
+ * State of an enumeration: authenticatorGetNextAssertion, or the
+ * GetNext sub-commands of credential management.  Only the message right
+ * after the one which started it may continue it (ctap2_process () ends
+ * it on every other), and only within NEXT_TTL.
+ */
 static struct
 {
-  const struct rk *rk;
-  uint8_t left;
-  uint8_t flags;
-  uint8_t cdh[HASH_SIZE];
-} ga_next;
+  const struct rk *rk;          /* slot returned last */
+  uint8_t left;                 /* slots still to return */
+  uint8_t what;                 /* the (sub)command which continues */
+  uint8_t mode;                 /* STEP_ flags for rk_step () */
+  uint8_t flags;                /* getNextAssertion: AD flags */
+  uint8_t cdh[HASH_SIZE];       /* getNextAssertion: clientDataHash */
+} seq;
 
 uint8_t ctap_reset_allowed = 1;
 
-/* authenticatorGetNextAssertion is honoured for 30 s. */
+/* An enumeration is honoured for 30 s. */
 #define NEXT_TTL 60
 uint8_t ctap_next_ttl;
 
@@ -301,9 +313,15 @@ parse_request (struct req *r, struct cbor *c, int ga)
           TRY (cbor_expect (c, CBOR_MAP, &m));
           while (m--)
             {
-              t = tkey (c, "hmac-secret\0");
+              t = tkey (c, "hmac-secret\0credProtect\0");
               TRY (t < 0);
-              if (!t)
+              if (t == 2 && !ga)
+                {
+                  /* credProtect (CTAP 2.1, 12.1): level 1..3 */
+                  TRY (cbor_expect (c, CBOR_UINT, &len) || len - 1 > 2);
+                  r->prot = len;
+                }
+              else if (t != 1)
                 TRY (cbor_skip (c));
               else if (!ga)
                 {
@@ -380,18 +398,44 @@ parse_request (struct req *r, struct cbor *c, int ga)
   return CTAP2_OK;
 }
 
+/* PublicKeyCredentialDescriptor: we only need the ID. */
+static int
+parse_desc (struct cbor *c, const uint8_t **id, uint32_t *len)
+{
+  uint32_t m;
+  int t;
+
+  if (cbor_expect (c, CBOR_MAP, &m))
+    return -1;
+
+  while (m--)
+    {
+      t = tkey (c, "id\0");
+      if (t < 0 || (t ? cbor_str (c, CBOR_BSTR, id, len) : cbor_skip (c)))
+        return -1;
+    }
+
+  return 0;
+}
+
 /*
  * Walk the exclude/allow list.  *ID is set to the first credential ID
- * which belongs to this device and RP (NULL if there is none).
+ * which belongs to this device and RP and is usable (NULL if there is
+ * none), *RK to its slot if it is resident.  Deleted and replaced
+ * resident credentials are not usable, nor without UV those with
+ * credProtect 3 (which are then also not excluded, CTAP 2.1, 6.1.2).
  */
 static uint8_t
-find_in_list (const struct req *r, const uint8_t **id)
+find_in_list (const struct req *r, uint8_t uv, const uint8_t **id,
+              const struct rk **rk)
 {
   struct cbor c = r->list;
   uint8_t priv[KEY_SIZE];
-  uint32_t n, m;
+  uint32_t n;
+  int level;
 
   *id = NULL;
+  *rk = NULL;
 
   TRY (cbor_expect (&c, CBOR_ARRAY, &n));
 
@@ -399,24 +443,20 @@ find_in_list (const struct req *r, const uint8_t **id)
     {
       const uint8_t *cid = NULL;
       uint32_t cid_len = 0;
-      int t;
 
-      TRY (cbor_expect (&c, CBOR_MAP, &m));
-      while (m--)
+      TRY (parse_desc (&c, &cid, &cid_len));
+
+      if (*id == NULL && cid)
         {
-          t = tkey (&c, "id\0");
-          TRY (t < 0);
-          if (t)
-            TRY (cbor_str (&c, CBOR_BSTR, &cid, &cid_len));
-          else
-            TRY (cbor_skip (&c));
+          level = cid_len == CRED_ID_SIZE
+                  ? cred_check (r->rp_id_hash, cid, priv, rk) : -1;
+          if (level > 0 && (level < 3 || uv))
+            *id = cid;
         }
-
-      if (*id == NULL && cid
-          && cred_recover (r->rp_id_hash, cid, cid_len, priv) == 0)
-        *id = cid;
     }
 
+  if (!*id)
+    *rk = NULL;
   return CTAP2_OK;
 }
 
@@ -437,7 +477,7 @@ ctap2_init (void)
   new_ka_key ();
   rng (pin_token, sizeof (pin_token));
   pin_fails = 0;
-  ga_next.left = 0;
+  seq.left = 0;
 }
 
 /* sharedSecret = SHA-256 ((ka_priv * peer).x) */
@@ -484,7 +524,7 @@ check_pin_auth (const struct req *r, uint8_t *uv)
   if (r->pin_auth_len == 0)
     {
       /* Platform is probing which authenticator the user wants. */
-      err = ctap_wait_up ();
+      err = ctap_wait_up (UP_NORMAL);
       if (err)
         return err;
       return st.pin_set ? CTAP2_ERR_PIN_INVALID : CTAP2_ERR_PIN_NOT_SET;
@@ -558,6 +598,20 @@ set_new_pin (const uint8_t *shared, const uint8_t *new_pin_enc)
 
   if (chars < 4 || len == sizeof (pin))
     return CTAP2_ERR_PIN_POLICY_VIOLATION;
+
+  /*
+   * The first PIN needs a touch (not in CTAP): without one, any program
+   * could set a PIN on a key that has none and then list, delete and use
+   * every credential, credProtect 3 included, without the user's
+   * knowledge.  Changing the PIN needs the old one instead.
+   */
+  if (!st.pin_set)
+    {
+      uint8_t err = ctap_wait_up (UP_ALERT);
+
+      if (err)
+        return err;
+    }
 
   sha256 (pin, len, hash);
   memcpy (st.pin_hash, hash, PIN_HASH_SIZE);
@@ -659,7 +713,7 @@ client_pin (struct cbor *c, struct cbw *w)
       break;
 
     default:
-      return sub ? CTAP1_ERR_INVALID_PARAMETER : CTAP2_ERR_MISSING_PARAMETER;
+      return sub ? CTAP2_ERR_INVALID_SUBCOMMAND : CTAP2_ERR_MISSING_PARAMETER;
     }
 
   /* The remaining subcommands all start with a key agreement. */
@@ -771,6 +825,90 @@ utf8_trunc (const uint8_t *s, uint32_t len, uint32_t max)
   return len;
 }
 
+/*
+ * Text that is stored and shown again later: valid UTF-8 (no overlong
+ * forms, surrogates or code points above U+10FFFF) without control
+ * characters (C0, DEL, C1), which terminal tools would print verbatim,
+ * and without the bidirectional overrides and isolates (U+202A..U+202E,
+ * U+2066..U+2069), which make text display as something else.
+ */
+static int
+text_ok (const uint8_t *s, uint32_t len)
+{
+  static const uint32_t min[] = { 0x80, 0x800, 0x10000 };
+  uint32_t c, n, i;
+
+  while (len--)
+    {
+      c = *s++;
+      if (c < 0x80)
+        {
+          if (c < 0x20 || c == 0x7f)
+            return 0;
+          continue;
+        }
+      if (c < 0xc2 || c > 0xf4)
+        return 0;
+      n = (c >= 0xe0) + (c >= 0xf0);
+      c &= 0x1f >> n;
+      for (i = 0; i <= n; i++, len--, s++)
+        {
+          if (!len || (*s & 0xc0) != 0x80)
+            return 0;
+          c = (c << 6) | (*s & 0x3f);
+        }
+      if (c < min[n] || c < 0xa0 || c > 0x10ffff || (c >> 11) == 0x1b
+          || (c - 0x202a) < 5 || (c - 0x2066) < 4)
+        return 0;
+    }
+
+  return 1;
+}
+
+/*
+ * Store at most RK_RP_ID_MAX bytes of the RP ID: what CTAP 2.1, 6.8.7
+ * "Truncation of relying party identifiers" prescribes, with the same
+ * results as the code given there, except that a character is never
+ * cut: the prefix ends and the suffix starts at a character boundary
+ * (the spec's code can produce invalid UTF-8).  Only used to show the
+ * RP ID in credential management; comparisons always use the hash.
+ */
+static uint32_t
+rp_id_trunc (uint8_t *out, const uint8_t *id, uint32_t len)
+{
+  uint32_t used = 0, n;
+
+  if (len <= RK_RP_ID_MAX)
+    n = len;
+  else
+    {
+      /* A protocol prefix up to and including the first colon stays. */
+      while (used < len && id[used++] != ':')
+        ;
+      if (id[used - 1] != ':')
+        used = 0;
+      used = utf8_trunc (id, used, RK_RP_ID_MAX);
+      memcpy (out, id, used);
+
+      if (RK_RP_ID_MAX - used < 3)
+        return used;
+
+      /* U+2026 horizontal ellipsis, then the end of the RP ID. */
+      memcpy (out + used, "\xe2\x80\xa6", 3);
+      used += 3;
+      n = RK_RP_ID_MAX - used;
+      id += len - n;
+      while (n && (*id & 0xc0) == 0x80)
+        {
+          id++;
+          n--;
+        }
+    }
+
+  memcpy (out + used, id, n);
+  return used + n;
+}
+
 static int __attribute__ ((noinline))
 store_resident (const struct req *r, const uint8_t *cred_id)
 {
@@ -778,10 +916,16 @@ store_resident (const struct req *r, const uint8_t *cred_id)
 
   memset (&rk, 0, sizeof (rk));
   memcpy (rk.rp_id_hash, r->rp_id_hash, HASH_SIZE);
-  memcpy (rk.cred_id, cred_id, CRED_ID_SIZE);
+  /* The tag half of the ID can be derived again. */
+  memcpy (rk.nonce, cred_id + HASH_SIZE, NONCE_SIZE);
+  rk.rp_id_len = rp_id_trunc (rk.rp_id, r->rp_id, r->rp_id_len);
+  rk.cred_protect = r->prot ? r->prot : 1;
   rk.uid_len = r->uid_len;
-  rk.name_len = utf8_trunc (r->name, r->name_len, RK_NAME_MAX);
-  rk.disp_len = utf8_trunc (r->disp, r->disp_len, RK_DISP_MAX);
+  /* Names which are not acceptable text are not stored. */
+  if (text_ok (r->name, r->name_len))
+    rk.name_len = utf8_trunc (r->name, r->name_len, RK_NAME_MAX);
+  if (text_ok (r->disp, r->disp_len))
+    rk.disp_len = utf8_trunc (r->disp, r->disp_len, RK_DISP_MAX);
   memcpy (rk.uid, r->uid, rk.uid_len);
   memcpy (rk.name, r->name, rk.name_len);
   memcpy (rk.disp, r->disp, rk.disp_len);
@@ -796,6 +940,7 @@ make_credential (const struct req *r, struct cbw *w)
   uint8_t cred_id[CRED_ID_SIZE];
   uint8_t pub[64];
   const uint8_t *id;
+  const struct rk *rk;
   const uint8_t *ad;
   uint32_t ad_len;
   uint8_t uv, err;
@@ -807,6 +952,10 @@ make_credential (const struct req *r, struct cbw *w)
   if (r->flags & F_UV)
     /* No built-in user verification; PIN goes through pinAuth. */
     return CTAP2_ERR_UNSUPPORTED_OPTION;
+  /* A stored RP ID is listed by credential management: one that is not
+     acceptable text would break the listing for every RP. */
+  if ((r->flags & F_RK) && !text_ok (r->rp_id, r->rp_id_len))
+    return CTAP1_ERR_INVALID_PARAMETER;
 
   err = check_pin_auth (r, &uv);
   if (err)
@@ -816,26 +965,27 @@ make_credential (const struct req *r, struct cbw *w)
 
   if (r->flags & F_LIST)
     {
-      err = find_in_list (r, &id);
+      err = find_in_list (r, uv, &id, &rk);
       if (err)
         return err;
       if (id)
         {
-          err = ctap_wait_up ();
+          err = ctap_wait_up (UP_NORMAL);
           return err ? err : CTAP2_ERR_CREDENTIAL_EXCLUDED;
         }
     }
 
-  err = ctap_wait_up ();
+  err = ctap_wait_up (UP_NORMAL);
   if (err)
     return err;
 
-  if (cred_new (r->rp_id_hash, cred_id, priv)
+  /* The kind is part of the derivation (see store.h): a resident ID is
+     only valid with its slot, a credProtect 3 one only with UV. */
+  if (cred_new (r->rp_id_hash,
+                (r->flags & F_RK) ? CRED_RK (r->prot ? r->prot : 1)
+                : r->prot == 3 ? CRED_UV : CRED_PLAIN, cred_id, priv)
       || ecc_compute_public_p256r1 (priv, pub))
     return CTAP1_ERR_OTHER;
-
-  if ((r->flags & F_RK) && store_resident (r, cred_id))
-    return CTAP2_ERR_KEY_STORE_FULL;
 
   cbw_head (w, CBOR_MAP, 3);
 
@@ -844,9 +994,10 @@ make_credential (const struct req *r, struct cbw *w)
 
   cbw_head (w, CBOR_UINT, 2);           /* authData */
   ad_len = 37 + 16 + 2 + CRED_ID_SIZE + 77;
-  if (r->flags & F_HMAC)
+  if (r->flags & F_HMAC || r->prot)
     {
-      ad_len += 14;
+      /* {"credProtect": n, "hmac-secret": true}, either or both */
+      ad_len += 1 + (r->flags & F_HMAC ? 13 : 0) + (r->prot ? 13 : 0);
       uv |= AD_ED;
     }
   cbw_head (w, CBOR_BSTR, ad_len);
@@ -856,11 +1007,19 @@ make_credential (const struct req *r, struct cbw *w)
   cbw_raw (w, "\0\x40", 2);             /* credentialIdLength */
   cbw_raw (w, cred_id, CRED_ID_SIZE);
   put_cose_key (w, pub, COSE_ES256);
-  if (r->flags & F_HMAC)
+  if (uv & AD_ED)
     {
-      cbw_head (w, CBOR_MAP, 1);
-      cbw_text (w, "hmac-secret");
-      cbw_head (w, CBOR_SIMPLE, CBOR_TRUE);
+      cbw_head (w, CBOR_MAP, !!(r->flags & F_HMAC) + !!r->prot);
+      if (r->prot)
+        {
+          cbw_text (w, "credProtect");
+          cbw_head (w, CBOR_UINT, r->prot);
+        }
+      if (r->flags & F_HMAC)
+        {
+          cbw_text (w, "hmac-secret");
+          cbw_head (w, CBOR_SIMPLE, CBOR_TRUE);
+        }
     }
 
   cbw_head (w, CBOR_UINT, 3);           /* attStmt: self attestation */
@@ -869,12 +1028,61 @@ make_credential (const struct req *r, struct cbw *w)
   cbw_head (w, CBOR_NINT, COSE_ES256);
   cbw_text (w, "sig");
 
-  return put_signature (w, priv, ad, ad_len, r->cdh);
+  err = put_signature (w, priv, ad, ad_len, r->cdh);
+  if (err || !(r->flags & F_RK))
+    return err;
+
+  /* Stored last: an error before this point leaves the store (and an
+     older credential of the account, which this replaces) as it was. */
+  switch (store_resident (r, cred_id))
+    {
+    case 0:
+      return CTAP2_OK;
+    case -1:
+      return CTAP2_ERR_KEY_STORE_FULL;
+    default:
+      return CTAP1_ERR_OTHER;
+    }
+}
+
+/* PublicKeyCredentialDescriptor of the credential TAG || NONCE. */
+static void
+put_cred_desc (struct cbw *w, const uint8_t *tag, const uint8_t *nonce)
+{
+  cbw_head (w, CBOR_MAP, 2);
+  cbw_text (w, "id");
+  cbw_head (w, CBOR_BSTR, CRED_ID_SIZE);
+  cbw_raw (w, tag, HASH_SIZE);
+  cbw_raw (w, nonce, NONCE_SIZE);
+  cbw_text (w, "type");
+  cbw_text (w, "public-key");
+}
+
+/* PublicKeyCredentialUserEntity of a resident credential; the names only
+   with NAMES set. */
+static void
+put_user (struct cbw *w, const struct rk *rk, uint8_t names)
+{
+  cbw_head (w, CBOR_MAP, 1 + (names && rk->name_len)
+                         + (names && rk->disp_len));
+  cbw_text (w, "id");
+  cbw_str (w, CBOR_BSTR, rk->uid, rk->uid_len);
+  if (names && rk->name_len)
+    {
+      cbw_text (w, "name");
+      cbw_str (w, CBOR_TSTR, rk->name, rk->name_len);
+    }
+  if (names && rk->disp_len)
+    {
+      cbw_text (w, "displayName");
+      cbw_str (w, CBOR_TSTR, rk->disp, rk->disp_len);
+    }
 }
 
 /*
  * Write an authenticatorGetAssertion response.  RK is non-NULL for a
- * resident credential, COUNT is numberOfCredentials (omitted if < 2).
+ * resident credential (CRED_ID is then not used), COUNT is
+ * numberOfCredentials (omitted if < 2).
  */
 static uint8_t
 put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
@@ -883,10 +1091,18 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
                const uint8_t *ext, uint32_t ext_len, uint8_t count)
 {
   uint8_t priv[KEY_SIZE];
+  uint8_t tag[HASH_SIZE];
+  const uint8_t *nonce = cred_id + HASH_SIZE;
   const uint8_t *ad;
   uint8_t err;
 
-  if (cred_recover (rp_id_hash, cred_id, CRED_ID_SIZE, priv))
+  if (rk)
+    {
+      nonce = rk->nonce;
+      rk_derive (rk, priv, tag);
+      cred_id = tag;
+    }
+  else if (cred_check (rp_id_hash, cred_id, priv, NULL) < 0)
     return CTAP2_ERR_NO_CREDENTIALS;
 
   /* The counter bound is durable before a value is signed. */
@@ -896,11 +1112,7 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   cbw_head (w, CBOR_MAP, 3 + (rk != NULL) + (count > 1));
 
   cbw_head (w, CBOR_UINT, 1);           /* credential */
-  cbw_head (w, CBOR_MAP, 2);
-  cbw_text (w, "id");
-  cbw_str (w, CBOR_BSTR, cred_id, CRED_ID_SIZE);
-  cbw_text (w, "type");
-  cbw_text (w, "public-key");
+  put_cred_desc (w, cred_id, nonce);
 
   cbw_head (w, CBOR_UINT, 2);           /* authData */
   cbw_head (w, CBOR_BSTR, 37 + ext_len);
@@ -916,23 +1128,8 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   if (rk)
     {
       /* Only a verified user gets to see account names. */
-      uint8_t names = (flags & AD_UV) != 0;
-
       cbw_head (w, CBOR_UINT, 4);       /* user */
-      cbw_head (w, CBOR_MAP, 1 + (names && rk->name_len)
-                             + (names && rk->disp_len));
-      cbw_text (w, "id");
-      cbw_str (w, CBOR_BSTR, rk->uid, rk->uid_len);
-      if (names && rk->name_len)
-        {
-          cbw_text (w, "name");
-          cbw_str (w, CBOR_TSTR, rk->name, rk->name_len);
-        }
-      if (names && rk->disp_len)
-        {
-          cbw_text (w, "displayName");
-          cbw_str (w, CBOR_TSTR, rk->disp, rk->disp_len);
-        }
+      put_user (w, rk, (flags & AD_UV) != 0);
     }
 
   if (count > 1)
@@ -944,15 +1141,25 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   return CTAP2_OK;
 }
 
-/* hmac-secret: build the extension output for CRED_ID in EXT. */
+/* hmac-secret: build the extension output in EXT for the credential
+   CRED_ID, or the resident credential RK. */
 static uint8_t __attribute__ ((noinline))
-hmac_secret (const struct req *r, const uint8_t *cred_id, uint8_t uv,
-             struct cbw *ext)
+hmac_secret (const struct req *r, const uint8_t *cred_id,
+             const struct rk *rk, uint8_t uv, struct cbw *ext)
 {
   uint8_t shared[HASH_SIZE];
   uint8_t cred_rnd[HASH_SIZE];
   uint8_t salt[64];
   uint32_t i;
+
+  /* CredRandom is derived from the tag, the first half of the
+     credential ID.  A resident credential's tag is derived again here,
+     before the deepest call below, with SALT as scratch for the private
+     key: no extra stack. */
+  if (rk)
+    rk_derive (rk, salt, cred_rnd);
+  else
+    memcpy (cred_rnd, cred_id, HASH_SIZE);
 
   if (ecdh_shared (r->peer, shared))
     return CTAP1_ERR_INVALID_PARAMETER;
@@ -963,7 +1170,7 @@ hmac_secret (const struct req *r, const uint8_t *cred_id, uint8_t uv,
   memcpy (salt, r->salt_enc, r->salt_len);
   aes256_cbc (shared, salt, r->salt_len, 1);
 
-  cred_random (cred_id, uv, cred_rnd);
+  cred_random (cred_rnd, uv, cred_rnd);
   for (i = 0; i < r->salt_len; i += 32)
     hmac2 (cred_rnd, salt + i, 32, NULL, 0, salt + i);
 
@@ -976,60 +1183,129 @@ hmac_secret (const struct req *r, const uint8_t *cred_id, uint8_t uv,
   return CTAP2_OK;
 }
 
+#define STEP_RPS        1       /* only the first slot of each RP */
+#define STEP_HIDE       2       /* skip credProtect 2 and 3 (no UV) */
+
+/*
+ * Stored credentials in storage order.  The slot after P (NULL: the
+ * first) which is valid and, with HASH, belongs to that RP, filtered as
+ * MODE says.
+ */
+static const struct rk *
+rk_step (const struct rk *p, const uint8_t *hash, uint8_t mode)
+{
+  while ((p = rk_find (p, hash)) != NULL
+         && (((mode & STEP_RPS) && rk_find (NULL, p->rp_id_hash) != p)
+             || ((mode & STEP_HIDE) && rk_protect (p) > 1)))
+    ;
+  return p;
+}
+
+/* Count what rk_step () goes through; *FIRST is set to the first one if
+   there is one. */
+static uint8_t
+rk_count (const uint8_t *hash, uint8_t mode, const struct rk **first)
+{
+  const struct rk *p = NULL;
+  uint8_t n = 0;
+
+  while ((p = rk_step (p, hash, mode)) != NULL)
+    if (!n++)
+      *first = p;
+
+  return n;
+}
+
+/* Start an enumeration at slot P with LEFT more to come, continued by
+   (sub)command WHAT, going through slots as MODE says. */
+static void
+seq_start (const struct rk *p, uint8_t left, uint8_t what, uint8_t mode)
+{
+  seq.rk = p;
+  seq.left = left;
+  seq.what = what;
+  seq.mode = mode;
+  ctap_next_ttl = NEXT_TTL;
+}
+
+/* Continue the enumeration for (sub)command WHAT.  LEFT is what was
+   left before this message.  Returns the next slot, or NULL if the
+   enumeration can not continue. */
+static const struct rk *
+seq_next (uint8_t what, uint8_t left)
+{
+  const struct rk *p;
+
+  if (!left || seq.what != what || !ctap_next_ttl)
+    return NULL;
+
+  p = rk_step (seq.rk, seq.mode & STEP_RPS ? NULL : seq.rk->rp_id_hash,
+               seq.mode);
+  if (p)
+    {
+      seq.rk = p;
+      seq.left = left - 1;
+    }
+
+  return p;
+}
+
 static uint8_t __attribute__ ((noinline))
 get_assertion (const struct req *r, struct cbw *w)
 {
   /* {"hmac-secret": h'<64 bytes>'} */
   uint8_t ext_buf[1 + 12 + 2 + 64];
   struct cbw ext = { ext_buf, ext_buf + sizeof (ext_buf), 0 };
-  const struct rk *rk = NULL, *p;
+  const struct rk *rk = NULL;
   const uint8_t *id = NULL;
   uint8_t count = 0;
-  uint8_t flags, err;
+  uint8_t flags, mode, err;
 
   if (r->flags & F_UV)
     return CTAP2_ERR_UNSUPPORTED_OPTION;
 
   /*
-   * "up": false asks for an assertion without a touch.  That is only
-   * granted for a plain signature over a credential ID the caller
-   * already knows.  It never yields an hmac-secret output and never
-   * looks up discoverable credentials: both would hand secrets or
-   * account identifiers to any program that can talk to the token.
+   * "up": false asks for an assertion without a touch.  It never yields
+   * an hmac-secret output: that would hand a secret to any program that
+   * can talk to the token.  Discoverable credentials are looked up as
+   * with a touch (OpenSSH asks whether a key exists that way).
    */
-  if (!(r->flags & F_UP) && (r->flags & (F_HMAC | F_LIST)) != F_LIST)
+  if (!(r->flags & F_UP) && (r->flags & F_HMAC))
     return CTAP2_ERR_UNSUPPORTED_OPTION;
 
   err = check_pin_auth (r, &flags);
   if (err)
     return err;
+  /* A pinAuth is a MAC over the clientDataHash only and its token lives
+     until the key is unplugged: anybody who saw one request could replay
+     it.  Without a touch it therefore verifies nobody. */
+  if (!(r->flags & F_UP))
+    flags = 0;
+  /* Without UV, credentials with credProtect 2 or 3 stay hidden from
+     discovery (CTAP 2.1, 6.2.2); decided now, for getNextAssertion too. */
+  mode = flags ? 0 : STEP_HIDE;
 
   if (r->flags & F_LIST)
     {
-      err = find_in_list (r, &id);
+      err = find_in_list (r, flags, &id, &rk);
       if (err)
         return err;
     }
   else if (!st.pin_set || flags)
-    {
-      /*
-       * Discoverable credentials.  Once a PIN is set they are only
-       * revealed after it has been entered: holding the token is then
-       * not enough to learn which accounts live on it.
-       */
-      for (p = NULL; (p = rk_find (p, r->rp_id_hash)) != NULL; count++)
-        if (!rk)
-          rk = p;
-      if (rk)
-        id = rk->cred_id;
-    }
+    /*
+     * Discoverable credentials.  Once a PIN is set they are only
+     * revealed after it has been entered (and touched, see above):
+     * holding the token is then not enough to learn which accounts live
+     * on it.
+     */
+    count = rk_count (r->rp_id_hash, mode, &rk);
 
-  if (!id)
+  if (!id && !rk)
     return CTAP2_ERR_NO_CREDENTIALS;
 
   if (r->flags & F_UP)
     {
-      err = ctap_wait_up ();
+      err = ctap_wait_up (UP_NORMAL);
       if (err)
         return err;
       flags |= AD_UP;
@@ -1037,7 +1313,7 @@ get_assertion (const struct req *r, struct cbw *w)
 
   if (r->flags & F_HMAC)
     {
-      err = hmac_secret (r, id, flags & AD_UV, &ext);
+      err = hmac_secret (r, id, rk, flags & AD_UV, &ext);
       if (err)
         return err;
       flags |= AD_ED;
@@ -1045,11 +1321,9 @@ get_assertion (const struct req *r, struct cbw *w)
 
   if (count > 1)
     {
-      ga_next.rk = rk;
-      ga_next.left = count - 1;
-      ctap_next_ttl = NEXT_TTL;
-      ga_next.flags = flags & ~AD_ED;
-      memcpy (ga_next.cdh, r->cdh, HASH_SIZE);
+      seq_start (rk, count - 1, CMD_GET_NEXT_ASSERTION, mode);
+      seq.flags = flags & ~AD_ED;
+      memcpy (seq.cdh, r->cdh, HASH_SIZE);
     }
 
   return put_assertion (w, r->rp_id_hash, id, r->cdh, rk, flags,
@@ -1057,25 +1331,202 @@ get_assertion (const struct req *r, struct cbw *w)
 }
 
 static uint8_t
-get_next_assertion (struct cbw *w)
+get_next_assertion (struct cbw *w, uint8_t left)
 {
-  const struct rk *rk;
+  const struct rk *rk = seq_next (CMD_GET_NEXT_ASSERTION, left);
 
-  if (!ga_next.left || !ctap_next_ttl)
+  if (!rk)
     return CTAP2_ERR_NOT_ALLOWED;
 
-  rk = rk_find (ga_next.rk, ga_next.rk->rp_id_hash);
-  if (!rk)
+  return put_assertion (w, rk->rp_id_hash, NULL, seq.cdh, rk,
+                        seq.flags, seq.cdh, 0, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Credential management                                               */
+
+/* Sub-commands */
+#define CM_METADATA     1       /* getCredsMetadata */
+#define CM_RP_BEGIN     2       /* enumerateRPsBegin */
+#define CM_RP_NEXT      3       /* enumerateRPsGetNextRP */
+#define CM_CRED_BEGIN   4       /* enumerateCredentialsBegin */
+#define CM_CRED_NEXT    5       /* enumerateCredentialsGetNextCredential */
+#define CM_DELETE       6       /* deleteCredential */
+
+/*
+ * authenticatorCredentialManagement as the CTAP 2.1 prototype: command
+ * 0x41, advertised with "FIDO_2_1_PRE" and "credentialMgmtPreview",
+ * authorised by a getPINToken token (PIN protocol 1, no permissions).
+ * Without updateUserInformation.  LEFT is what was left of an
+ * enumeration before this message.
+ */
+static uint8_t __attribute__ ((noinline))
+cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
+{
+  const uint8_t *params = NULL, *rp_hash = NULL, *cid = NULL, *auth = NULL;
+  uint32_t sub = 0, proto = 0, params_len = 0, cid_len = 0, auth_len = 0;
+  uint32_t n, m, len;
+  const struct rk *p = NULL;
+  uint8_t priv[KEY_SIZE];
+  uint8_t tag[HASH_SIZE];
+  uint8_t pub[64];
+  uint8_t total = 0;
+  uint8_t seen = 0;
+  uint8_t err;
+  int32_t k;
+
+  TRY (cbor_expect (c, CBOR_MAP, &n));
+  while (n--)
     {
-      ga_next.left = 0;
-      return CTAP2_ERR_NOT_ALLOWED;
+      TRY (cbor_int (c, &k));
+      /* What the MAC covers and what is acted on must be the same
+         parameters: a key may appear only once. */
+      if ((uint32_t)k < 8)
+        {
+          TRY (seen & (1 << k));
+          seen |= 1 << k;
+        }
+      switch (k)
+        {
+        case 1:
+          TRY (cbor_expect (c, CBOR_UINT, &sub));
+          break;
+        case 2:
+          /* The MAC covers the parameters as sent. */
+          params = c->p;
+          TRY (cbor_expect (c, CBOR_MAP, &m));
+          while (m--)
+            {
+              TRY (cbor_int (c, &k));
+              if (k == 1)
+                TRY (cbor_str (c, CBOR_BSTR, &rp_hash, &len)
+                     || len != HASH_SIZE);
+              else if (k == 2)
+                TRY (parse_desc (c, &cid, &cid_len));
+              else
+                TRY (cbor_skip (c));
+            }
+          params_len = c->p - params;
+          break;
+        case 3:
+          TRY (cbor_expect (c, CBOR_UINT, &proto));
+          break;
+        case 4:
+          TRY (cbor_str (c, CBOR_BSTR, &auth, &auth_len));
+          break;
+        default:
+          TRY (cbor_skip (c));
+        }
     }
 
-  ga_next.rk = rk;
-  ga_next.left--;
+  if (sub - 1 > CM_DELETE - 1)
+    return sub ? CTAP2_ERR_INVALID_SUBCOMMAND : CTAP2_ERR_MISSING_PARAMETER;
 
-  return put_assertion (w, rk->rp_id_hash, rk->cred_id, ga_next.cdh, rk,
-                        ga_next.flags, ga_next.cdh, 0, 0);
+  if (sub == CM_RP_NEXT || sub == CM_CRED_NEXT)
+    {
+      /* These carry no pinUvAuthParam: they continue an enumeration
+         which a request with one started right before. */
+      p = seq_next (sub, left);
+      if (!p)
+        return CTAP2_ERR_NOT_ALLOWED;
+    }
+  else
+    {
+      uint8_t sb = sub;
+
+      /* Every other sub-command needs the PIN, even to count. */
+      if (!auth)
+        return CTAP2_ERR_PIN_REQUIRED;
+      if ((sub == CM_CRED_BEGIN && !rp_hash) || (sub == CM_DELETE && !cid))
+        return CTAP2_ERR_MISSING_PARAMETER;
+      if (!st.pin_set)
+        return CTAP2_ERR_PIN_NOT_SET;
+      if (proto != 1)
+        return proto ? CTAP1_ERR_INVALID_PARAMETER
+                     : CTAP2_ERR_MISSING_PARAMETER;
+      /* LEFT (HMAC (pinToken, subCommand || subCommandParams), 16) */
+      if (auth_len != 16
+          || check_mac (pin_token, &sb, 1, params, params_len, auth))
+        return CTAP2_ERR_PIN_AUTH_INVALID;
+
+      if (sub == CM_METADATA)
+        {
+          total = rk_count (NULL, 0, &p);
+          cbw_head (w, CBOR_MAP, 2);
+          cbw_head (w, CBOR_UINT, 1);   /* existingResidentCredentialsCount */
+          cbw_head (w, CBOR_UINT, total);
+          cbw_head (w, CBOR_UINT, 2);   /* maxPossibleRemaining... */
+          cbw_head (w, CBOR_UINT,
+                    total < rk_capacity () ? rk_capacity () - total : 0);
+          return CTAP2_OK;
+        }
+
+      if (sub == CM_DELETE)
+        {
+          /* After a collection there is one copy of each credential
+             (see rk_gc), and a deletion that a power loss interrupts
+             leaves nothing that can not be reclaimed. */
+          rk_gc ();
+          err = CTAP2_ERR_NO_CREDENTIALS;
+          if (cid_len == CRED_ID_SIZE)
+            while ((p = rk_find (p, NULL)) != NULL)
+              if (memcmp (p->nonce, cid + HASH_SIZE, NONCE_SIZE) == 0
+                  && (rk_derive (p, priv, tag),
+                      !ct_cmp (tag, cid, HASH_SIZE)))
+                {
+                  if (rk_remove (p))
+                    return CTAP1_ERR_OTHER;
+                  err = CTAP2_OK;
+                }
+          return err;
+        }
+
+      total = rk_count (sub == CM_CRED_BEGIN ? rp_hash : NULL,
+                        sub == CM_RP_BEGIN ? STEP_RPS : 0, &p);
+      if (!total)
+        return CTAP2_ERR_NO_CREDENTIALS;
+      seq_start (p, total - 1, sub + 1, sub == CM_RP_BEGIN ? STEP_RPS : 0);
+    }
+
+  if (sub <= CM_RP_NEXT)
+    {
+      cbw_head (w, CBOR_MAP, 2 + (total != 0));
+      cbw_head (w, CBOR_UINT, 3);       /* rp */
+      cbw_head (w, CBOR_MAP, 1);
+      cbw_text (w, "id");
+      cbw_str (w, CBOR_TSTR, p->rp_id, p->rp_id_len);
+      cbw_head (w, CBOR_UINT, 4);       /* rpIDHash */
+      cbw_str (w, CBOR_BSTR, p->rp_id_hash, HASH_SIZE);
+    }
+  else
+    {
+      /* Only the public key leaves the token. */
+      rk_derive (p, priv, tag);
+      if (ecc_compute_public_p256r1 (priv, pub))
+        return CTAP1_ERR_OTHER;
+      cbw_head (w, CBOR_MAP, 4 + (total != 0));
+      cbw_head (w, CBOR_UINT, 6);       /* user */
+      put_user (w, p, 1);
+      cbw_head (w, CBOR_UINT, 7);       /* credentialID */
+      put_cred_desc (w, tag, p->nonce);
+      cbw_head (w, CBOR_UINT, 8);       /* publicKey */
+      put_cose_key (w, pub, COSE_ES256);
+    }
+
+  if (total)
+    {
+      /* totalRPs, totalCredentials */
+      cbw_head (w, CBOR_UINT, sub == CM_RP_BEGIN ? 5 : 9);
+      cbw_head (w, CBOR_UINT, total);
+    }
+
+  if (sub > CM_RP_NEXT)
+    {
+      cbw_head (w, CBOR_UINT, 10);      /* credProtect */
+      cbw_head (w, CBOR_UINT, rk_protect (p));
+    }
+
+  return CTAP2_OK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1089,6 +1540,11 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
   struct req r;
   uint8_t cmd;
   uint8_t err;
+  uint8_t left = seq.left;
+
+  /* Every message ends an enumeration; only the commands which continue
+     one get to see LEFT. */
+  seq.left = 0;
 
   if (req_len == 0)
     {
@@ -1097,9 +1553,6 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
     }
 
   cmd = req[0];
-
-  if (cmd != CMD_GET_NEXT_ASSERTION)
-    ga_next.left = 0;
 
   switch (cmd)
     {
@@ -1132,7 +1585,7 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
         err = CTAP2_ERR_NOT_ALLOWED;
       else
         {
-          err = ctap_wait_up ();
+          err = ctap_wait_up (UP_ALERT);
           if (!err)
             {
               store_reset ();
@@ -1142,7 +1595,11 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
       break;
 
     case CMD_GET_NEXT_ASSERTION:
-      err = get_next_assertion (&w);
+      err = get_next_assertion (&w, left);
+      break;
+
+    case CMD_CRED_MGMT:
+      err = cred_mgmt (&c, &w, left);
       break;
 
     default:

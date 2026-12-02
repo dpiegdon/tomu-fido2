@@ -16,6 +16,11 @@ from fido2.webauthn import AuthenticatorData
 
 # Commands
 MC, GA, INFO, CPIN, RESET, GNA = 1, 2, 4, 6, 7, 8
+CM = 0x41               # credential management, CTAP 2.1 prototype
+
+# Credential management sub-commands
+CM_META, CM_RP_BEGIN, CM_RP_NEXT, CM_CRED_BEGIN, CM_CRED_NEXT, CM_DELETE = \
+    1, 2, 3, 4, 5, 6
 
 # Status codes
 OK = 0x00
@@ -39,6 +44,7 @@ PIN_AUTH_BLOCKED = 0x34
 PIN_NOT_SET = 0x35
 PIN_REQUIRED = 0x36
 PIN_POLICY_VIOLATION = 0x37
+INVALID_SUBCOMMAND = 0x3E
 ERR_OTHER = 0x7F
 
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
@@ -241,3 +247,28 @@ def hmac_ext(d, salts, extra=None):
     if extra:
         inner.update(extra)
     return {"hmac-secret": inner}, (lambda out: PP.decrypt(s, out))
+
+
+# ---------------------------------------------------------------------------
+# Credential management (prototype 0x41), built by hand so that tests can
+# get every field wrong.
+
+def cm_params(sub, params=None, token=None, auth=None, proto=1):
+    """Request map; with TOKEN, pinUvAuthParam is
+    LEFT(HMAC(token, sub || cbor(params)), 16)."""
+    p = {1: sub}
+    if params is not None:
+        p[2] = params
+    if token is not None and auth is None:
+        msg = bytes([sub]) + (cbor.encode(params) if params is not None
+                              else b"")
+        auth = PP.authenticate(token, msg)
+    if auth is not None:
+        p[4] = auth
+        if proto is not None:
+            p[3] = proto
+    return p
+
+
+def cred_desc(cid):
+    return {"id": cid, "type": "public-key"}

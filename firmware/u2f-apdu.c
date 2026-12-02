@@ -5,7 +5,8 @@
  * Author: Sergei Glushchenko <gl.sergei@gmail.com>
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
- * storage and key handles moved to store.c, touch handling.
+ * storage and key handles moved to store.c, touch handling, only
+ * credentials which need no user verification.
  *
  * This file is a part of U2F firmware for STM32
  *
@@ -156,7 +157,7 @@ u2f_register (const U2F_REGISTER_REQ *req, U2F_REGISTER_RESP *resp)
   uint8_t hash[HASH_SIZE];
   int sig_len;
 
-  if (cred_new (req->appId, resp->keyHandle, private)
+  if (cred_new (req->appId, CRED_PLAIN, resp->keyHandle, private)
       || ecc_compute_public_p256r1 (private, resp->pubKey.x))
     sig_len = -1;
   else
@@ -319,9 +320,12 @@ u2f_apdu_dispatch (const uint8_t *apdu, uint32_t len,
           return U2F_SW_WRONG_LENGTH;
         if (resp_max < sizeof (U2F_AUTHENTICATE_RESP))
           return U2F_SW_WRONG_DATA;
-        /* Key handles of other authenticators: wrong data. */
-        if (cred_recover (req->appId, req->keyHandle, req->keyHandleLen,
-                          private))
+        /* Key handles of other authenticators, deleted passkeys and
+           credentials which need user verification (credProtect 3):
+           wrong data. */
+        ret = req->keyHandleLen != CRED_ID_SIZE ? -1
+              : cred_check (req->appId, req->keyHandle, private, NULL);
+        if (ret != 1 && ret != 2)
           ret = U2F_SW_WRONG_DATA;
         else if (P1 (apdu) == U2F_AUTH_CHECK_ONLY || !u2f_touched ())
           ret = U2F_SW_CONDITIONS_NOT_SATISFIED;

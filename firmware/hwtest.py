@@ -16,7 +16,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 13 touches, 3 replugs.
+Takes about five minutes: 16 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in host/
                                 (developers; needs "make" in host/ first)
@@ -35,7 +35,7 @@ from cryptography import x509
 
 from fido2.ctap import CtapError
 from fido2.ctap1 import Ctap1, ApduError
-from fido2.ctap2 import Ctap2, ClientPin
+from fido2.ctap2 import Ctap2, ClientPin, CredentialManagement
 from fido2.ctap2.pin import PinProtocolV1
 from fido2.hid import CtapHidDevice
 from fido2.webauthn import AuthenticatorData
@@ -56,6 +56,11 @@ E_PIN_AUTH_BLOCKED = 0x34
 E_PIN_REQUIRED = 0x36
 
 RP = "hwtest.example"
+
+# Seconds of quiet before every manual step (a touch or a replug) on the
+# real key: the touch pads are capacitive PCB edges, and a finger that is
+# still there, or taps again, must not count for the next request.
+MANUAL_PAUSE = 0.5
 ES256 = [{"type": "public-key", "alg": -7}]
 PP = PinProtocolV1()
 PIN1, PIN2 = "1234", "tomu-4711"
@@ -96,7 +101,11 @@ class RealEnv:
                 "udev rule." % (VID, PID, len(devs)))
         return devs[0]
 
+    def pause(self):
+        time.sleep(MANUAL_PAUSE)
+
     def replug(self, why):
+        self.pause()
         prompt("UNPLUG the key now  (%s)" % why)
         while self._find():
             time.sleep(0.2)
@@ -108,6 +117,8 @@ class RealEnv:
         say("    ok, key is back")
 
     def no_touch(self):
+        # the finger of the previous step leaves first
+        self.pause()
         prompt("do NOT touch the key for the next few seconds")
         time.sleep(1.5)
 
@@ -139,6 +150,9 @@ class SimEnv:
 
     def open(self):
         return self.sim.device()
+
+    def pause(self):
+        pass                            # --sim is not slowed down
 
     def replug(self, why):
         say("    [sim] power cycle (%s)" % why)
@@ -178,7 +192,10 @@ class Key:
         self.connect()
 
     def ka(self, what, led="green LED blinks"):
-        """Keepalive callback: ask for a touch when the key waits for one."""
+        """Keepalive callback: ask for a touch when the key waits for one.
+        Made right before the request that needs the touch is sent, so the
+        pause before it is taken here."""
+        self.env.pause()
         seen = []
 
         def cb(status):
@@ -204,6 +221,16 @@ class Key:
         enc = PP.encrypt(s, salt)
         ext = {"hmac-secret": {1: ka, 2: enc, 3: PP.authenticate(s, enc)}}
         return ext, (lambda out: PP.decrypt(s, out))
+
+    def set_first_pin(self, pin):
+        """setPIN as ClientPin.set_pin does it, but showing the touch the
+        key waits for (the first PIN needs one, see README)."""
+        ka, s = self.shared()
+        enc = PP.encrypt(s, pin.encode().ljust(64, b"\0"))
+        self.ctap.client_pin(1, 3, key_agreement=ka, new_pin_enc=enc,
+                             pin_uv_param=PP.authenticate(s, enc),
+                             on_keepalive=self.ka("set the first PIN",
+                                                  "red and green LEDs blink"))
 
     def pin_auth(self, token, cdh):
         return {"pin_uv_param": PP.authenticate(token, cdh),
@@ -272,7 +299,9 @@ def t_reset_clean(k, S):
 def t_info(k, S):
     i = k.info()
     assert "FIDO_2_0" in i.versions and "U2F_V2" in i.versions, i.versions
-    assert "hmac-secret" in i.extensions
+    assert "FIDO_2_1_PRE" in i.versions, i.versions
+    assert i.options.get("credentialMgmtPreview") is True
+    assert "hmac-secret" in i.extensions and "credProtect" in i.extensions
     assert bytes(i.aaguid) == AAGUID
     assert i.options.get("rk") is True and i.options.get("up") is True
     assert i.pin_uv_protocols == [1]
@@ -287,6 +316,7 @@ def t_transport(k, S):
 
 def u2f_poll(k, what, fn):
     """U2F has no keepalive: poll until the touch arrives."""
+    k.env.pause()
     asked = False
     deadline = time.monotonic() + 40
     while True:
@@ -373,12 +403,13 @@ def t_silent_assertion(k, S):
         ctr = check_assertion(a, cdh, S["pub"], 0)      # UP not claimed
         assert ctr > S["ctr"]
         S["ctr"] = ctr
-        # Never without a touch: hmac-secret, and looking up passkeys.
+        # Never without a touch: hmac-secret.  A passkey lookup is
+        # answered (OpenSSH uses it); there are none yet.
         ext, _ = k.hmac_ext(rand())
         expect_error(E_UNSUPPORTED_OPTION, k.ctap.get_assertion, RP, rand(),
                      allow_list=[cred(S["cid"])], extensions=ext,
                      options={"up": False})
-        expect_error(E_UNSUPPORTED_OPTION, k.ctap.get_assertion, RP, rand(),
+        expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
                      options={"up": False})
     finally:
         k.env.done_no_touch()
@@ -440,7 +471,7 @@ def t_resident_hmac(k, S):
 
 
 def t_pin_set(k, S):
-    k.pin.set_pin(PIN1)
+    k.set_first_pin(PIN1)
     S["pin"] = PIN1
     assert k.info().options.get("clientPin") is True
     expect_error(E_PIN_INVALID, k.pin.get_pin_token, "9999")
@@ -507,6 +538,59 @@ def t_persistence(k, S):
         "hmac-secret output changed"
 
 
+def t_credman(k, S):
+    # Without the PIN nothing is revealed, not even a count.
+    expect_error(E_PIN_REQUIRED, k.ctap.credential_mgmt, 1)
+    cm = CredentialManagement(k.ctap, PP, S["token"])
+    assert cm.get_metadata()[1] == 2
+    rps = cm.enumerate_rps()
+    assert [r[3]["id"] for r in rps] == [RP], rps
+    creds = cm.enumerate_creds(h(RP))
+    assert len(creds) == 2
+    for c in creds:
+        uid = c[6]["id"]
+        cid, pub = S["users"][uid]
+        assert c[7]["id"] == cid
+        assert c[6]["name"] in ("Alice", "Bob")
+        assert cose_pub(c[8]).public_numbers() == pub.public_numbers()
+        assert c[10] == 1, "credProtect level %r" % c.get(10)
+    # Delete the passkey that was not used for hmac-secret.
+    other = next(u for u in S["users"] if u != S["hs_uid"])
+    cm.delete_cred(cred(S["users"][other][0]))
+    creds = cm.enumerate_creds(h(RP))
+    assert [c[6]["id"] for c in creds] == [S["hs_uid"]]
+    assert cm.get_metadata()[1] == 1
+    expect_error(E_NO_CREDENTIALS, cm.delete_cred, cred(S["users"][other][0]))
+    # Deleting revokes: the ID is refused, before any touch is asked for.
+    expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
+                 allow_list=[cred(S["users"][other][0])])
+
+
+def t_cred_protect(k, S):
+    # credProtect 3: usable only with the PIN, never over U2F
+    cdh = rand()
+    att = k.ctap.make_credential(
+        cdh, {"id": RP}, {"id": b"protected"}, ES256,
+        extensions={"credProtect": 3},
+        on_keepalive=k.ka("register a credential that needs the PIN"),
+        **k.pin_auth(S["token"], cdh))
+    assert att.auth_data.extensions == {"credProtect": 3}
+    cid, pub = check_attestation(att, cdh, UP | UV | AT | ED)
+    expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
+                 allow_list=[cred(cid)])            # no PIN: unknown
+    try:
+        Ctap1(k.dev).authenticate(rand(), h(RP), cid, check_only=True)
+        raise AssertionError("U2F accepted a credProtect 3 credential")
+    except ApduError as e:
+        assert e.code == 0x6A80, hex(e.code)
+    cdh = rand()
+    a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)],
+                             on_keepalive=k.ka("login with the PIN"),
+                             **k.pin_auth(S["token"], cdh))
+    check_assertion(a, cdh, pub, UP | UV)
+    S["cid3"] = cid
+
+
 def t_reset_window(k, S):
     k.env.close_reset_window()
     ev = threading.Event()
@@ -534,7 +618,8 @@ def t_reset_final(k, S):
     assert k.info().options.get("clientPin") is False
     assert k.retries() == 8
     expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand())
-    for cid in [S["cid"]] + [c for c, _ in S["users"].values()]:
+    for cid in [S["cid"], S.get("cid3", rand(64))] + \
+            [c for c, _ in S["users"].values()]:
         expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
                      allow_list=[cred(cid)])
 
@@ -547,13 +632,15 @@ STEPS = [
     ("U2F key used through FIDO2", t_u2f_via_ctap2),
     ("FIDO2 register, exclude list", t_make_credential),
     ("FIDO2 login, allow list, wrong site refused", t_get_assertion),
-    ("no touch: no presence claimed, no secret, no lookup", t_silent_assertion),
+    ("no touch: no presence claimed, no secret", t_silent_assertion),
     ("cancel while waiting for touch", t_cancel),
     ("passkeys: two accounts, hmac-secret", t_resident_hmac),
-    ("PIN: set, wrong PIN counted, PIN required", t_pin_set),
+    ("PIN: set (with a touch), wrong PIN counted, PIN required", t_pin_set),
     ("PIN: verified login, names, separate secret", t_pin_use),
     ("PIN: change, three wrong tries block", t_pin_change_block),
     ("power cycle: counter, PIN, passkeys, secret kept", t_persistence),
+    ("passkeys: list with PIN, delete one (revoked)", t_credman),
+    ("credProtect 3: only with PIN, never U2F", t_cred_protect),
     ("reset refused after 10 s", t_reset_window),
     ("reset wipes everything", t_reset_final),
 ]

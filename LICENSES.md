@@ -60,12 +60,10 @@ part of the standard.
 ## Not covered by the license
 
 * **USB IDs.**  The firmware announces itself as `0483:cdab`, inherited
-  from the U2F firmware it is based on.  `0x0483` is the vendor ID of
-  STMicroelectronics, who have not assigned this product ID.  A public
-  release should use an ID it is entitled to, for example one from
-  [pid.codes](https://pid.codes/) (the Tomu bootloader already uses
-  `1209:70b1` from there).  Changing it means changing `usb-hid.c`, the
-  udev rule in the README and `hwtest.py`.
+  from the U2F firmware for Tomu it is based on.  `0x0483` is the vendor
+  ID of STMicroelectronics.  The project keeps this ID deliberately, for
+  compatibility with the earlier Tomu U2F firmware and the udev rules
+  written for it.
 * **FIDO.**  "FIDO", "FIDO2" and "U2F" are trademarks of the FIDO
   Alliance.  This firmware implements the published specifications; it is
   not certified by, endorsed by or affiliated with the FIDO Alliance, and

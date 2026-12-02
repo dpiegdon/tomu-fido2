@@ -20,7 +20,7 @@ def dev(tmp_path):
     d.stop()
 
 
-@pytest.fixture(params=[1, 2, 4])
+@pytest.fixture(params=[2, 4, 8])
 def rkdev(request, tmp_path):
     d = Direct(rk_pages=request.param, tmpdir=str(tmp_path))
     yield d

@@ -5,8 +5,9 @@ A FIDO2 and U2F security key firmware for the original
 (Silicon Labs EFM32HG309, Cortex-M0+, 64 KiB flash, 8 KiB RAM).
 
 It makes a Tomu usable as a FIDO2 authenticator: passkeys and other
-credentials with or without a PIN, the `hmac-secret` extension, and U2F
-for services that still use it.  Features, limits and build instructions
+credentials with or without a PIN, the `hmac-secret` and `credProtect`
+extensions, listing and deleting passkeys (credential management), OpenSSH
+resident keys, and U2F for services that still use it.  Features, limits and build instructions
 are in [firmware/README.md](firmware/README.md).
 
 **Read the [Security](firmware/README.md#security) section before you
@@ -40,8 +41,9 @@ is not mistaken for the projects it comes from, which are:
 
 What tomu-fido2 adds to that:
 
-* FIDO2 (CTAP 2.0): `ctap2.c`, with a small CBOR reader and writer and
-  AES-256 for the PIN protocol.
+* FIDO2 (CTAP 2.0, and the credential management prototype of CTAP
+  2.1): `ctap2.c`, with a small CBOR reader and writer and AES-256 for
+  the PIN protocol.
 * New flash storage (`store.c`): a device key, a signature counter and
   PIN state that survive power loss at any moment, resident credentials.
 * A reworked transport: CTAPHID_CBOR, keepalive, cancel.
