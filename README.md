@@ -73,6 +73,7 @@ its own repository.
 | `firmware/host/` | Protocol code built for the PC, test suite |
 | `firmware/hwtest.py` | Guided test on a real key (resets the key) |
 | `chopstx.c`, `entry.c`, `eventflag.c`, `mcu/`, `board/`, `rules.mk`, … | Chopstx, cut down to the EFM32 port |
+| `TESTING.md` | Test procedure for a real key, bootloader and firmware |
 | `LICENSES.md` | Who holds the copyright on what, and under which license |
 
 ## Quick start
