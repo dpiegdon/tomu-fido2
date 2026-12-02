@@ -202,11 +202,13 @@ def test_power_loss_set_pin_and_reset(tmp_path):
 # Resident key store at the store level
 
 def slot_bytes(rp, uid, cid):
+    """struct rk as store.h lays it out (the guard word sits at 0x94)."""
     b = struct.pack("<I", RK_VALID) + rp + cid
     b += bytes([len(uid), 4, 0, 0])
-    b += uid + b"\0" * (64 - len(uid))
-    b += b"name" + b"\0" * 44 + b"\0" * 40
-    assert len(b) == 256
+    b += b"name".ljust(44, b"\0")
+    b += b"\0" * 4                      # guard
+    b += uid.ljust(64, b"\0") + b"\0" * 40
+    assert len(b) == 256 and b[0x94:0x98] == b"\0" * 4
     return b
 
 
@@ -295,7 +297,7 @@ def test_power_loss_rk(tmp_path, pages, mode):
             seen = check_slots(d, attempted)
             by_uid = {}
             for raw in seen:
-                u = raw[104:104 + raw[100]]
+                u = raw[152:152 + raw[100]]
                 by_uid.setdefault(u, set()).add(raw)
             if not lost:
                 if r == 0:

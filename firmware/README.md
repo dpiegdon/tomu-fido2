@@ -41,7 +41,7 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
   display name are returned only after PIN verification.
-* Stored user name is truncated to 48 bytes, displayName to 40 bytes;
+* Stored user name is truncated to 44 bytes, displayName to 40 bytes;
   user ID up to 64 bytes.
 * 8 PIN retries in total; after 3 wrong PINs in a row the key has to be
   replugged.
@@ -72,9 +72,21 @@ you rely on it.
   download which starts at block 0.  A download starting at any other
   block writes that flash page directly: somebody with a few minutes of
   physical access can short the pads to enter Toboot and then clear the
-  PIN, or plant code which reads the device key.  Use a Toboot with that
-  hole fixed.  Without one, treat physical access to the key as access to
-  its secrets.
+  PIN, or plant code which reads the device key.  Use
+  **toboot-strict**, the fork of Toboot maintained alongside this
+  firmware, which closes that hole.  Stock Toboot can also be misled by
+  data that merely looks like a firmware header; this firmware never
+  stores host data where Toboot would look, and toboot-strict no longer
+  lets such a header reduce what is erased.  With stock Toboot, treat physical
+  access to the key as access to its secrets.
+* **Nothing survives a firmware update, on purpose.**  Flashing erases
+  the device key and every stored credential.  Credentials are random,
+  not derived from anything that could be backed up, so a reflashed key
+  is a new key: every registration and every secret derived with
+  hmac-secret is gone and has to be set up again.  Keep a second way
+  into whatever the key protects.  (Injecting a device key, see below,
+  preserves non-discoverable credentials only, and puts a copy of the
+  key outside the token.)
 * **A touch is not bound to a request.**  The key has no display.  A
   program on your computer that sends its own request first gets the
   touch you meant for another one.  The LED colour is the only hint.
@@ -215,7 +227,12 @@ after flashing.
 * Flash: Toboot occupies the first 16 KiB.  Storage is at the top of the
   flash: 1 page device key, 2 pages state log (counter, PIN hash,
   retries), `RK_PAGES` pages of resident credentials, 1 KiB each.  Toboot's
-  `erase_mask_hi` (`platform.c`) covers exactly these pages.  State
+  `erase_mask_hi` (`platform.c`) covers exactly these pages.  Toboot
+  takes anything at offset 0x94 of a flash page that carries its magic
+  number and checksum for a firmware header, and lets it decide what is
+  erased.  The storage layout therefore keeps everything that comes from
+  the host (user IDs, names, the PIN hash) away from that offset; see
+  `TOBOOT_HEADER_OFFSET` in `store.h`.  State
   records are read back after writing.  If one does not take (worn out
   flash), the key falls back to what flash holds and refuses the
   operation: no PIN attempt and no signature without a stored record.

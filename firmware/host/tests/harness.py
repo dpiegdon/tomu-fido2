@@ -178,7 +178,7 @@ class Direct:
                 rp = raw[4:36]
                 cid = raw[36:100]
                 uid_len = raw[100]
-                uid = raw[104:104 + uid_len]
+                uid = raw[152:152 + uid_len]      # after name and guard
                 res.append((idx, rp, uid, cid))
         return res
 

@@ -161,6 +161,12 @@ state_save (void)
   st.seq++;
   st.check = ~st.seq;
 
+  /* The record which would cover TOBOOT_HEADER_OFFSET is never used:
+     the PIN hash would sit there (see store.h). */
+  if (((uintptr_t)p - STATE_BASE) % FLASH_PAGE_SIZE
+      == TOBOOT_HEADER_OFFSET / sizeof (st) * sizeof (st))
+    p++;
+
   if (st_pos == NULL || p == STATE_PAGE1 || p == STATE_PAGE1 + STATE_SLOTS
       || !is_erased ((uintptr_t)p, sizeof (st)))
     {
@@ -331,6 +337,7 @@ rk_store (struct rk *rk)
     return -1;
 
   rk->marker = RK_VALID;
+  rk->guard = 0;
   rk_write (slot, rk);
 
   /* Replace older credentials for the same account. */

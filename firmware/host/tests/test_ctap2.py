@@ -456,8 +456,8 @@ def test_rk_names_truncated_utf8(dev):
     st, r = dev.cbor(GA, ga_params(cdh=cdh, pin_auth=pin_auth(tok, cdh)))
     assert st == OK
     u = r[4]
-    assert name.startswith(u["name"]) and len(u["name"].encode()) <= 48
-    assert len(u["name"].encode()) == 48
+    assert name.startswith(u["name"]) and len(u["name"].encode()) <= 44
+    assert len(u["name"].encode()) == 44
     assert disp.startswith(u["displayName"])
     assert len(u["displayName"].encode()) <= 40
 
@@ -1145,3 +1145,57 @@ def test_derivation_is_stable(tmp_path):
         assert out_uv.hex() == HMAC_SECRET_UV_KAT
     finally:
         d.stop()
+
+
+# ---------------------------------------------------------------------------
+# Nothing the host supplies may end up where Toboot looks for a firmware
+# header (offset 0x94 of a flash page): a header found there decides which
+# pages are erased before new firmware is written.
+
+TOBOOT_MAGIC = bytes.fromhex("b2707090")        # 0x907070b2, little endian
+
+
+def header_words(path):
+    img = open(path, "rb").read()
+    return [img[p + 0x94:p + 0x98] for p in range(0, len(img), 1024)]
+
+
+@pytest.mark.parametrize("rk_pages", [1, 2, 4])
+def test_host_data_never_lands_on_the_toboot_header(tmp_path, rk_pages):
+    path = str(tmp_path / "flash.bin")
+    d = Direct(rk_pages=rk_pages, flash=path)
+    try:
+        hostile = TOBOOT_MAGIC * 16             # 64 bytes of magic
+        text = (TOBOOT_MAGIC * 16).decode("latin-1").encode("utf-8")
+        # Fill every slot, churn so that garbage collection moves records,
+        # with the magic in every field the host controls.
+        for round_ in range(3):
+            for i in range(4 * rk_pages):
+                uid = hostile[:60] + bytes([round_, i]) + hostile[:2]
+                st, r, p = make(d, rk=True, user=uid)
+                assert st in (OK, KEY_STORE_FULL), hex(st)
+        st, r = d.cbor(MC, {1: rand(), 2: {"id": "example.com"},
+                            3: {"id": hostile, "name": "\xb2pp\x90" * 16,
+                                "displayName": "\xb2pp\x90" * 16},
+                            4: [{"type": "public-key", "alg": -7}],
+                            7: {"rk": True}})
+        assert st in (OK, KEY_STORE_FULL), hex(st)
+        # PIN state and counter records
+        assert set_pin(d, "1234") == OK
+        for i in range(80):
+            get_token(d, "1234" if i % 3 else "9999" + str(i))
+            if i % 3 == 0:
+                d.reboot()              # clears the 3-in-a-row block
+        d.stop()
+        words = header_words(path)
+        assert TOBOOT_MAGIC not in words
+        # resident credential pages: the first slot's guard word is zero
+        # wherever a record was ever written
+        for w in words[3:]:
+            assert w in (b"\0" * 4, b"\xff" * 4), w.hex()
+        # state pages: the record covering the offset is never written
+        for w in words[1:3]:
+            assert w == b"\xff" * 4, w.hex()
+    finally:
+        if d.proc:
+            d.stop()
