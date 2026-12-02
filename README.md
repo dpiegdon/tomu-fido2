@@ -80,11 +80,10 @@ its own repository.
 
 ``` sh
 sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
-                 dfu-util openssl python3-asn1crypto
-cd firmware
+                 dfu-util openssl python3
 make
 # Tomu in bootloader mode (LEDs alternate red/green):
-dfu-util -d 1209:70b1 -D build/tomu-fido2.bin
+dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
 ```
 
 Flashing erases every key on the device.  Details, including how to keep

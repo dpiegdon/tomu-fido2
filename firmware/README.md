@@ -121,13 +121,8 @@ you rely on it.
 * GNU toolchain for ARM (`arm-none-eabi-gcc`) and newlib.  Debian/Ubuntu:
   `sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi`.
   macOS: `brew tap osx-cross/arm && brew install arm-gcc-bin`.
-* OpenSSL, to generate the U2F attestation certificate on the first build.
-* Python 3 with asn1crypto (`pip3 install --user asn1crypto`, or
-  `sudo apt install python3-asn1crypto`), used by `cert/dump-der.py` and
-  `inject_key.py`.
-
-If you ran `make` before installing asn1crypto, run `make certclean`
-and `make` again.
+* OpenSSL and Python 3 (standard library only), to generate the U2F
+  attestation certificate on the first build.
 
 ### Build
 
@@ -138,7 +133,8 @@ cd firmware
 make
 ```
 
-The image is `build/tomu-fido2.bin`.
+The image is `build/tomu-fido2.bin`.  `make` in the top directory does
+the same; `make test` there runs the tests on the PC (see Testing above).
 
 Options:
 

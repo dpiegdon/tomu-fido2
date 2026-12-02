@@ -19,5 +19,6 @@ openssl ec -in attestation_key.pem -outform der -out attestation_key.der
 
 # generate C code
 # certificates.c contains the attestation private key
-rm -f certificates.c
-(umask 077 && python3 dump-der.py > certificates.c)
+rm -f certificates.c certificates.c.tmp
+(umask 077 && python3 dump-der.py > certificates.c.tmp)
+mv certificates.c.tmp certificates.c

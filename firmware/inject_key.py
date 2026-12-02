@@ -55,6 +55,26 @@ args = parser.parse_args()
 if not 0 <= args.ctr < 2**31:
     sys.exit("--ctr must be below 2**31")
 
+
+def ec_private_key(der):
+    """The 32-byte private key of a DER-encoded ECPrivateKey (RFC 5915)."""
+    def tlv(buf, tag):
+        if len(buf) < 2 or buf[0] != tag:
+            raise ValueError("not an EC private key in DER format")
+        n, pos = buf[1], 2
+        if n & 0x80:
+            pos += n & 0x7f
+            n = int.from_bytes(buf[2:pos], "big")
+        if pos + n > len(buf):
+            raise ValueError("truncated EC private key")
+        return buf[pos:pos + n], buf[pos + n:]
+    seq, _ = tlv(der, 0x30)
+    version, rest = tlv(seq, 0x02)
+    key, _ = tlv(rest, 0x04)
+    if version != b"\x01" or not 0 < len(key) <= 32:
+        raise ValueError("not a P-256 private key")
+    return key.rjust(32, b"\0")
+
 # load the key
 if args.key:
     with open(args.key, "rb") as f:
@@ -65,9 +85,7 @@ else:
 if len(data) == 32:
     key_bytes = data
 else:
-    from asn1crypto.keys import ECPrivateKey
-    key = ECPrivateKey.load(data)
-    key_bytes = bytes.fromhex(format(key["private_key"].native, "064x"))
+    key_bytes = ec_private_key(data)
 assert len(key_bytes) == 32
 key_hash = hashlib.sha256(key_bytes).digest()
 
