@@ -80,8 +80,11 @@ it before you trust a key with anything.
    in; the LEDs alternate red and green) and install the firmware:
 
    ``` sh
-   dfu-util -d 1209:70b1 -D src/build/tomu-fido2.bin
+   dfu-util -d 1209:70b1 -D tomu-fido2.bin
    ```
+
+   The tested image of each released version is in [dist/](dist/); your
+   own build is `src/build/tomu-fido2.bin`.
 
 3. On Linux, give yourself access to the key, for example in
    `/etc/udev/rules.d/10-tomu.rules`:
@@ -179,6 +182,7 @@ sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
 make            # builds src/build/tomu-fido2.bin
 make test       # tests on the PC; needs python3 with fido2, cryptography, pytest
 make release    # both, then the image with checksums in release/
+make dist       # the same, then stores the image in dist/ (when tagging a version)
 ```
 
 Build options (`make -C src ...`, after `make clean`):
@@ -203,6 +207,7 @@ for hardware.
 | `tests/host/` | The firmware built for the PC, and the tests |
 | `tests/hw/` | The guided test for a real key |
 | `tools/` | Key injection, generation of the U2F attestation certificate |
+| `dist/` | The tested image of each released version; see [dist/README.md](dist/README.md) |
 | `DESIGN.md` | Exact behaviour, limits, security, internals |
 | `TESTING.md`, `CHANGELOG.md`, `LICENSES.md` | Test procedure for hardware, history, licenses |
 
