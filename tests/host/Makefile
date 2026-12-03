@@ -66,7 +66,7 @@ hid:
 
 # Rebuilt whenever any firmware header changes (the other files move
 # under us).
-$(OUT)/hid_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) $(ROOT)/tools/cert/certificates.c \
+$(OUT)/hid_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) $(ROOT)/tools/cert/certificates.c $(ROOT)/version.mk \
                 stubs/chopstx.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 

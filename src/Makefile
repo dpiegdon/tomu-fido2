@@ -64,6 +64,9 @@ $(BUILDDIR)/rk_pages.ld: FORCE | $(BUILDDIR)
 $(BUILDDIR)/$(PROJECT).elf: $(BUILDDIR)/rk_pages.ld
 $(BUILDDIR)/platform.o: $(BUILDDIR)/rk_pages.ld
 
+# The files which contain the version are rebuilt when it changes.
+$(BUILDDIR)/usb-hid.o $(BUILDDIR)/u2f-hid.o: ../version.mk
+
 .PHONY: FORCE
 FORCE:
 
