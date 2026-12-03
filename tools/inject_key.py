@@ -41,7 +41,9 @@ PIN_RETRIES = 8
 os.umask(0o077)
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--elf", default="build/tomu-fido2.elf",
+HERE = os.path.dirname(os.path.abspath(__file__))
+parser.add_argument("--elf", default=os.path.join(HERE, "..", "src", "build",
+                                                  "tomu-fido2.elf"),
                     help=".elf file to inject keys into")
 parser.add_argument("--key", help="EC private key in DER format, or a raw "
                     "32-byte key (default: read from stdin)")

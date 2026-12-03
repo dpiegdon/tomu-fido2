@@ -51,7 +51,7 @@
  * (pages 8-63, so all persistent storage too) before every download.
  * Upstream Toboot and toboot-strict.1 do not recognise the header, write
  * the image at page 16 and never start it (see the reset-entry assertion
- * in tomu-fido2.ld, and README, "Bootloader").
+ * in tomu-fido2.ld, and DESIGN.md, "Bootloader").
  *
  * The erase masks are left zero: toboot-strict.2 ignores them, and no
  * bootloader that reads them accepts this header, so filled-in masks
@@ -112,7 +112,7 @@ platform_started (void)
 }
 
 /*
- * The watchdog (set up in mcu/clk_gpio_init-efm32.c, period nominally
+ * The watchdog (set up in chopstx/mcu/clk_gpio_init-efm32.c, period nominally
  * 16 s, with the tolerance of the ULFRCO roughly 9 to 23 s).  It is fed
  * only from the thread that handles requests: before every wait for a
  * frame, which is at least every 500 ms when idle and every 100 ms while

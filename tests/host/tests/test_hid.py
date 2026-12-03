@@ -27,6 +27,13 @@ from fido2.webauthn import (AuthenticatorData,
 from hidlink import HIDSIM, HidSim
 from util import *
 
+# The firmware version the simulator was built with (version.mk).
+import re
+VERSION = tuple(int(x) for x in re.search(
+    r"MAJOR = (\d).*MINOR = (\d).*BUILD = (\d)",
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                      "..", "version.mk")).read(), re.S).groups())
+
 pytestmark = pytest.mark.skipif(
     not os.path.exists(HIDSIM),
     reason="build/hidsim not built (u2f-hid.c without CTAPHID_CBOR?)")
@@ -117,7 +124,7 @@ class Raw:
 def test_init_and_capabilities(sim):
     dev = sim.device()
     assert dev.version == 2
-    assert dev.device_version == (0, 1, 0)      # firmware/version.h
+    assert dev.device_version == VERSION        # version.mk
     assert dev.capabilities & CAPABILITY.CBOR
     assert dev.capabilities & CAPABILITY.WINK
     # U2F (CTAPHID_MSG) is implemented, so NMSG must be clear
@@ -506,7 +513,7 @@ def test_fido2_client_with_pin(sim):
 
 def attestation_pub():
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "..", "..", "cert", "attestation.der"),
+    with open(os.path.join(here, "..", "..", "..", "tools", "cert", "attestation.der"),
               "rb") as f:
         return x509.load_der_x509_certificate(f.read()).public_key()
 
@@ -531,7 +538,7 @@ def test_u2f_register_authenticate(sim):
     reg = poll(u.register, chal, app)
     reg.verify(app, chal)               # fido2's check against the cert
     assert reg.certificate == open(os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "..", "cert",
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "tools", "cert",
         "attestation.der"), "rb").read()
     msg = b"\0" + app + chal + reg.key_handle + reg.public_key
     attestation_pub().verify(reg.signature, msg, ec.ECDSA(hashes.SHA256()))

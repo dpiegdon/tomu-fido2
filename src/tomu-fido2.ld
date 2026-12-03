@@ -3,7 +3,7 @@
  *
  * Stack sizes: worst-case depth from -fstack-usage / -fcallgraph-info
  * plus 36 bytes for an exception frame, with at least ~140 bytes spare
- * (see README.md, "RAM").
+ * (see DESIGN.md, "RAM").
  */
 __main_stack_size__      = 0x0200; /* Idle+Exception handlers           */
 __process0_stack_size__  = 0x0180; /* Main program   (depth  144)       */
@@ -223,7 +223,7 @@ ASSERT(_device_key_base % __flash_page_size__ == 0, "storage not page aligned")
  * every vector of that first table must be 0 or an address below 0x4000,
  * outside the misplaced image (toboot-strict API.md, section 5):
  *
- * - word 1, the reset entry (stack_entry in mcu/sys-efm32.c): below
+ * - word 1, the reset entry (stack_entry in chopstx/mcu/sys-efm32.c): below
  *   0x4000, checked here.  There it finds no firmware, faults, and after
  *   three failed boots the bootloader stays in DFU mode.
  * - words 2 to 35 (NMI, HardFault, ..., IRQ19): the table at 0x2000 holds

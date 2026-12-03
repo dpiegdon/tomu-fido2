@@ -11,13 +11,15 @@
 #   FUZZ_ITERS=n    fuzz iterations per fuzz test (default 150000)
 #   make clean
 
-FW      = ..
+ROOT    = ../..
+FW      = $(ROOT)/src
+include $(ROOT)/version.mk
 OUT     = build
 CC      = gcc
 SAN     = -fsanitize=address,undefined -fno-sanitize-recover=all
 CFLAGS  = -g -O1 -fno-omit-frame-pointer $(SAN) -Wall -Wextra \
-          -Wno-unused-parameter -DHOST_BUILD \
-          -Istubs -I$(FW)
+          -Wno-unused-parameter -DHOST_BUILD $(VERSION_DEFS) \
+          -Istubs -I$(FW) -I$(ROOT)/tools
 LDFLAGS = $(SAN)
 
 # Existing crypto, compiled as-is (portable C paths).
@@ -64,9 +66,13 @@ hid:
 
 # Rebuilt whenever any firmware header changes (the other files move
 # under us).
-$(OUT)/hid_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) $(FW)/cert/certificates.c \
+$(OUT)/hid_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) $(ROOT)/tools/cert/certificates.c \
                 stubs/chopstx.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Generated on first use, as by the firmware build.
+$(ROOT)/tools/cert/certificates.c:
+	cd $(ROOT)/tools/cert && ./gen.sh
 
 $(OUT)/hidsim.o: stubs/chopstx.h $(FW)/usb-hid.h $(FW)/u2f-hid.h $(FW)/ctap2.h
 

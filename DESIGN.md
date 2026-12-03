@@ -1,8 +1,9 @@
-# tomu-fido2 firmware: reference
+# tomu-fido2: design
 
 Exact behaviour, limits, security properties and internals of the
 firmware.  What it is, how to install and use it, and how to build and
-test it are in the [README](../README.md) one level up.
+test it are in the [README](README.md).  Source files named here
+without a directory are in `src/`.
 
 ## Features
 
@@ -27,7 +28,7 @@ test it are in the [README](../README.md) one level up.
   token, without updateUserInformation.  OpenSSH resident keys
   (`ssh-keygen -O resident`, `-O verify-required`, `ssh-keygen -K`) work.
 * ES256 (ECDSA P-256 / SHA-256) only.  "packed" self attestation for
-  FIDO2, the certificate generated in `cert/` for U2F.
+  FIDO2, the certificate generated in `tools/cert/` for U2F.
 * U2F keeps working.  U2F key handles and CTAP2 credential IDs use the
   same format, so either protocol can use credentials made with the other,
   except those with credProtect 3, which need user verification and are
@@ -159,7 +160,7 @@ The firmware is therefore never started there: the key faults, and
 after three failed boots the bootloader stays in DFU mode.  (This holds
 because the reset entry and every other vector of the image's first
 table are 0 or below 0x4000, which the linker script checks.)  Update the bootloader first, then install the firmware; see
-[TESTING.md](../TESTING.md) for the order and what the key does in
+[TESTING.md](TESTING.md) for the order and what the key does in
 between.  The firmware itself does not check which bootloader it runs
 under: under any other bootloader it never gets to run.
 
@@ -246,18 +247,18 @@ place, and inject it into the firmware image before every flashing:
 
 ``` sh
 openssl ecparam -name prime256v1 -genkey -noout -outform der -out key.der
-./inject_key.py --key key.der --ctr 1001      # in firmware/, after make
+tools/inject_key.py --key key.der --ctr 1001      # after make
 ```
 
-This patches the `.flash_storage` section of `build/tomu-fido2.elf` and writes
-`build/tomu-fido2.bin`.  A raw 32-byte file is accepted as key as well.  `--ctr`
+This patches the `.flash_storage` section of `src/build/tomu-fido2.elf` and writes
+`src/build/tomu-fido2.bin`.  A raw 32-byte file is accepted as key as well.  `--ctr`
 sets the signature counter: use a value above the current one (shown e.g.
 by the webauthn.io or Yubico demo sites), as relying parties may reject
 a counter that goes backwards.  The PIN and resident credentials are not
 preserved.
 
 Anyone with `key.der` can use all your credentials.  So can anyone with
-the patched `build/tomu-fido2.elf` and `build/tomu-fido2.bin`, which contain the key in
+the patched `src/build/tomu-fido2.elf` and `src/build/tomu-fido2.bin`, which contain the key in
 the clear (the script makes them readable for you only): delete them
 after flashing.
 
@@ -293,8 +294,8 @@ after flashing.
   applications use hmac-secret outputs as key material, and relying
   parties hold the public keys.  A firmware update that keeps the device
   key (see "Injecting the device key") gives the same answers as before.
-  `host/tests/test_ctap2.py::test_derivation_is_stable` and
-  `host/tests/test_credprotect.py::test_derivation_of_resident_and_protected`
+  `tests/host/tests/test_ctap2.py::test_derivation_is_stable` and
+  `tests/host/tests/test_credprotect.py::test_derivation_of_resident_and_protected`
   hold every version to that.  (The resident and credProtect-3 kinds were
   introduced together with credential management; resident credentials
   made by earlier versions, which were erased by the update anyway, used
@@ -308,7 +309,7 @@ after flashing.
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
   and about 7.3 KiB are free for code.  The header's erase masks are
   zero: toboot-strict.2 ignores them (it erases pages 8 to 63 anyway).
-  The image (`build/tomu-fido2.bin`, 56 KiB) runs to the end of the
+  The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
   can put a device key and counter into them; toboot-strict.2 does not
   program all-ones words, so those pages stay erased and cost no
@@ -326,7 +327,7 @@ after flashing.
   second programming of each word since the page was erased (EFM32
   flash allows two; a programming that power cuts off before it changed
   anything looks like none and may be followed by two more: the
-  emulator can count it, `TORN_COUNTS=1` in `host/storecheck`, and
+  emulator can count it, `TORN_COUNTS=1` in `tests/host/storecheck`, and
   nothing cheap avoids it).  Garbage
   collection copies the valid credentials out of a page with dead slots
   and then erases it, every write read back and nothing erased whose copy
@@ -346,7 +347,7 @@ after flashing.
   slots is kept free so that this always works: with fewer credentials than the capacity a
   new one can always be stored, whatever was stored, deleted or
   interrupted before (three free slots would do without power losses,
-  not with them; see `rk_store` in `store.c`).  `host/storecheck.c`
+  not with them; see `rk_store` in `store.c`).  `tests/host/storecheck.c`
   checks all of this against a model under power cuts at every point,
   early-cut erases and worn flash.  There is no wear levelling: every
   registration, re-registration or deletion of a passkey costs about one
@@ -365,7 +366,7 @@ after flashing.
   starts that were not followed by that, and after three in a row
   (resets other than power-on, e.g. brown-outs) it stays in DFU mode.
 * Watchdog: the bootloader hands over with it running.  `clock_init`
-  (`mcu/clk_gpio_init-efm32.c`) lengthens its period to 2^14 + 1 cycles
+  (`chopstx/mcu/clk_gpio_init-efm32.c`) lengthens its period to 2^14 + 1 cycles
   of the ULFRCO (nominally 16 s) and never switches it off.
   `platform_alive` feeds it, and only the CTAPHID thread calls that:
   before every wait for a frame, i.e. every 500 ms when idle and every
@@ -384,8 +385,3 @@ after flashing.
   overwritten after every request.  Request and response buffers are 1025 and
   576 bytes.  Stack sizes and depths are listed in `tomu-fido2.ld`; RAM is
   full, so anything that needs more stack has to take it from somewhere.
-
-## License
-
-GPL-3.0-or-later.  See [LICENSES.md](../LICENSES.md) for the copyright
-holders and for what that means when you pass on source or images.

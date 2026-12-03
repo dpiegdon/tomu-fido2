@@ -4,7 +4,7 @@
 """The ARM image as the bootloaders see it (toboot-strict API.md): the
 first vector table and header at 0x2000, the boot token left alone in
 RAM, and boot_count cleared by platform_started.  Needs the ARM build
-(build/tomu-fido2.elf and .bin, "make" in firmware/) and arm-none-eabi
+(build/tomu-fido2.elf and .bin, "make" at the top) and arm-none-eabi
 binutils; skipped otherwise."""
 import os
 import re
@@ -14,7 +14,8 @@ import subprocess
 
 import pytest
 
-FW = os.path.join(os.path.dirname(__file__), "..", "..")
+ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "..")
+FW = os.path.join(ROOT, "src")
 ELF = os.path.join(FW, "build", "tomu-fido2.elf")
 BIN = os.path.join(FW, "build", "tomu-fido2.bin")
 NM = shutil.which("arm-none-eabi-nm")
@@ -91,8 +92,8 @@ def test_watchdog_is_kept_and_fed():
 
 
 def test_product_string_carries_the_version():
-    ver = re.search(r"MAJOR (\d).*MINOR (\d).*BUILD (\d)",
-                    open(os.path.join(FW, "version.h")).read(),
+    ver = re.search(r"MAJOR = (\d).*MINOR = (\d).*BUILD = (\d)",
+                    open(os.path.join(ROOT, "version.mk")).read(),
                     re.S).groups()
     name = "FIDO2/U2F key (Tomu) v" + ".".join(ver)
     image = open(BIN, "rb").read()

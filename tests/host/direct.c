@@ -21,11 +21,11 @@
 #include <unistd.h>
 #include <setjmp.h>
 #include "hostlib.h"
-#include "../ctap2.h"
-#include "../store.h"
-#include "../aes.h"
-#include "../cbor.h"
-#include "../sha256.h"
+#include "ctap2.h"
+#include "store.h"
+#include "aes.h"
+#include "cbor.h"
+#include "sha256.h"
 #include "sys.h"
 
 static uint8_t touch_mode;      /* 0 touch, 1 timeout, 2 cancel */

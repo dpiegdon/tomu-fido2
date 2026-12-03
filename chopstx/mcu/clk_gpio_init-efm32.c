@@ -36,7 +36,7 @@ clock_init (void)
    * 65 ms (tomu-fido2: it used to be switched off here).  Keep it running
    * and lengthen the period to 2^14 + 1 cycles of the ULFRCO, nominally
    * 16 s; the firmware feeds it from its request loop (platform_alive in
-   * firmware/platform.c).
+   * src/platform.c).
    *
    * The bootloader has cleared the counter just before it started us,
    * and that write may still be on its way to the watchdog's clock
@@ -45,7 +45,7 @@ clock_init (void)
    * (and it would end them itself otherwise).  The counter is cleared
    * before PERSEL changes, as the reference manual asks.  The watchdog
    * is never switched off: a disabled one must not be written, and its
-   * SYNCBUSY flags may stay set (see toboot-strict, booster/README.md);
+   * SYNCBUSY flags may stay set (see toboot-strict, updater/README.md);
    * if we find it disabled, we only enable it.
    * EM2RUN, EM3RUN and DEBUGRUN stay 0: it stops in deep sleep and while
    * a debugger halts the CPU.

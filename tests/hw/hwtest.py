@@ -8,11 +8,11 @@ Guided feature test for the tomu-fido2 firmware on a real key.
     python3 hwtest.py
 
 The key must run this firmware under the bootloader toboot-strict.2 or
-later: update the bootloader first, then flash build/tomu-fido2.bin
-(see ../TESTING.md for the order of steps and README.md, "Bootloader").
+later: update the bootloader first, then flash src/build/tomu-fido2.bin
+(see TESTING.md at the top of the repository for the order of steps).
 
 Needs python-fido2 (1.2 or 2.x) and cryptography, and access to the
-key's hidraw device (see the udev rule in ../README.md).  The script tells
+key's hidraw device (see the udev rule in the README).  The script tells
 you when to touch the key and when to unplug and replug it, checks every
 answer itself and prints one PASS/FAIL line per feature.
 
@@ -22,8 +22,8 @@ afterwards.
 
 Takes about five minutes: 16 touches, 3 replugs.
 
-    python3 hwtest.py --sim     dry run against the simulator in host/
-                                (developers; needs "make" in host/ first)
+    python3 hwtest.py --sim     dry run against the simulator in ../host/
+                                (developers; needs "make test" first)
 """
 
 import argparse
@@ -170,7 +170,7 @@ class SimEnv:
     def __init__(self):
         import tempfile
         here = os.path.dirname(os.path.abspath(__file__))
-        sys.path.insert(0, os.path.join(here, "host", "tests"))
+        sys.path.insert(0, os.path.join(here, "..", "host", "tests"))
         from hidlink import HidSim
         self.sim = HidSim(tempfile.mkdtemp(), rk_pages=9)
         self.sim.start()
@@ -286,7 +286,7 @@ class Key:
 
     def set_first_pin(self, pin):
         """setPIN as ClientPin.set_pin does it, but showing the touch the
-        key waits for (the first PIN needs one, see README)."""
+        key waits for (the first PIN needs one, see DESIGN.md)."""
         ka, s = self.shared()
         enc = PP.encrypt(s, pin.encode().ljust(64, b"\0"))
         self.ctap.client_pin(1, 3, key_agreement=ka, new_pin_enc=enc,
@@ -711,7 +711,7 @@ STEPS = [
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--sim", action="store_true",
-                    help="dry run against the simulator in host/")
+                    help="dry run against the simulator in tests/host/")
     ap.add_argument("--yes", action="store_true",
                     help="do not ask before wiping the key")
     args = ap.parse_args()

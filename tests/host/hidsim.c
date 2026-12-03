@@ -37,9 +37,9 @@
 #include <sys/un.h>
 #include <chopstx.h>
 #include "hostlib.h"
-#include "../usb-hid.h"
-#include "../u2f-hid.h"
-#include "../ctap2.h"
+#include "usb-hid.h"
+#include "u2f-hid.h"
+#include "ctap2.h"
 
 #define RPT 64
 

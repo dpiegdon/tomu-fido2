@@ -1,7 +1,7 @@
 # Testing on a real Tomu
 
 Everything in this repository is tested on the PC against an emulated
-flash (`firmware/host/`).  This is the procedure for a real key.  It takes
+flash (`tests/host/`).  This is the procedure for a real key.  It takes
 about fifteen minutes, most of it `hwtest.py` (five minutes, 16 touches,
 3 replugs).
 
@@ -21,7 +21,7 @@ if that update fails, the key needs an SWD probe to recover.
   `python3-fido2 python3-cryptography python3-usb`).
 * Optional: `fido2-tools` (`fido2-token`), OpenSSH, a browser.
 * The two images: `tomu-fido2.bin` (this repository,
-  `firmware/build/`) and `toboot-strict-boosted.dfu` (the toboot-strict
+  `src/build/`) and `toboot-strict-boosted.dfu` (the toboot-strict
   repository, `release/`).
 
 To enter the bootloader, short the two outer pads of the Tomu with
@@ -33,7 +33,7 @@ for older ones.
 ## 1. Bootloader
 
 The firmware requires toboot-strict.2 or later (see "Bootloader" in
-`firmware/README.md`); upstream Toboot and toboot-strict.1 never start
+`DESIGN.md`); upstream Toboot and toboot-strict.1 never start
 it.  Always update the bootloader first and install the firmware
 second.
 
@@ -79,7 +79,7 @@ erases this firmware and its storage.
 1. In the bootloader (toboot-strict.2 or later, see part 1):
 
    ```
-   dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
+   dfu-util -d 1209:70b1 -D src/build/tomu-fido2.bin
    ```
 
    This erases pages 8 to 63 and writes the firmware from page 8.
@@ -90,7 +90,7 @@ erases this firmware and its storage.
 3. Run the guided test and follow its prompts:
 
    ```
-   python3 firmware/hwtest.py
+   python3 tests/hw/hwtest.py
    ```
 
    It tells you when to touch the key and when to unplug and replug it,
@@ -174,4 +174,4 @@ The key is empty and has no PIN after `hwtest.py`.
 Power loss during a flash write, wear of the flash, the randomness of the
 noise source, and attacks that need physical access.  The first two are
 covered by the tests on the emulated flash; the others are described in
-the security section of `firmware/README.md`.
+the security section of `DESIGN.md`.

@@ -67,7 +67,7 @@ What it does not protect against:
   the key.  Keep a second way into whatever it protects.
 
 The details, and what a PIN does and does not cover, are in the
-[Security](firmware/README.md#security) section of the reference.  Read
+[Security](DESIGN.md#security) section of [DESIGN.md](DESIGN.md).  Read
 it before you trust a key with anything.
 
 ## Using it
@@ -80,7 +80,7 @@ it before you trust a key with anything.
    in; the LEDs alternate red and green) and install the firmware:
 
    ``` sh
-   dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
+   dfu-util -d 1209:70b1 -D src/build/tomu-fido2.bin
    ```
 
 3. On Linux, give yourself access to the key, for example in
@@ -176,11 +176,12 @@ PIN.
 ``` sh
 sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
                  dfu-util openssl python3
-make            # builds firmware/build/tomu-fido2.bin
+make            # builds src/build/tomu-fido2.bin
 make test       # tests on the PC; needs python3 with fido2, cryptography, pytest
+make release    # both, then the image with checksums in release/
 ```
 
-Build options (`make -C firmware ...`, after `make -C firmware clean`):
+Build options (`make -C src ...`, after `make clean`):
 
 * `RK_PAGES=n`: flash pages for passkeys, 2 to 16; the default, 9, holds
   32.
@@ -191,19 +192,23 @@ Build options (`make -C firmware ...`, after `make -C firmware clean`):
 The tests run the firmware's protocol and storage code on the PC against
 an emulated flash, including power cuts and worn flash, and drive it with
 python-fido2 and, where installed, the real `ssh-keygen` and
-`fido2-token`.  `python3 firmware/hwtest.py` is a guided test on a real
+`fido2-token`.  `python3 tests/hw/hwtest.py` is a guided test on a real
 key (it wipes the key); [TESTING.md](TESTING.md) is the whole procedure
 for hardware.
 
 | Path | Content |
 |---|---|
-| `firmware/` | The firmware; [firmware/README.md](firmware/README.md) is the reference: exact behaviour, limits, security, internals |
-| `firmware/host/` | The firmware built for the PC, and the tests |
-| `chopstx.c`, `entry.c`, `eventflag.c`, `mcu/`, `board/`, `rules.mk` | Chopstx, cut down to the EFM32 port |
+| `src/` | The firmware |
+| `chopstx/` | Chopstx, the thread library, cut down to the EFM32 port |
+| `tests/host/` | The firmware built for the PC, and the tests |
+| `tests/hw/` | The guided test for a real key |
+| `tools/` | Key injection, generation of the U2F attestation certificate |
+| `DESIGN.md` | Exact behaviour, limits, security, internals |
+| `TESTING.md`, `CHANGELOG.md`, `LICENSES.md` | Test procedure for hardware, history, licenses |
 
 ### Versioning
 
-The version is set in `firmware/version.h`.  A key reports it in the USB
+The version is set in [version.mk](version.mk).  A key reports it in the USB
 product string (`FIDO2/U2F key (Tomu) v0.1.0`), in `bcdDevice`
 (major.minor) and in the version bytes of CTAPHID_INIT, which
 `fido2-token -I` prints.
@@ -214,7 +219,7 @@ kept so that existing udev rules keep working.
 ### Licensing and origin
 
 GNU General Public License, version 3 or (at your option) any later
-version; see [COPYING](COPYING).  No other license is possible for the
+version; see [LICENSE](LICENSE).  No other license is possible for the
 firmware as a whole, because of the code it is built on.
 [LICENSES.md](LICENSES.md) lists the parts, their copyright holders and
 what a distributor has to do.
@@ -227,7 +232,7 @@ tomu-fido2 is built on:
   port;
 * **[Chopstx](https://git.gniibe.org/cgit/chopstx/chopstx.git)** 1.4 by
   NIIBE Yutaka (Flying Stone Technology), the thread library; its own
-  README is [README.chopstx](README.chopstx);
+  README is [chopstx/README](chopstx/README);
 * **[Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG** by NIIBE
   Yutaka (Free Software Initiative of Japan): P-256 arithmetic and the
   random number generator;

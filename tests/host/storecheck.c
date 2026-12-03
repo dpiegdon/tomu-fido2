@@ -34,7 +34,7 @@
 #include <string.h>
 #include <setjmp.h>
 #include "hostlib.h"
-#include "../store.h"
+#include "store.h"
 
 #define RK_VALID        0x32464b52u
 #define MAXC            64

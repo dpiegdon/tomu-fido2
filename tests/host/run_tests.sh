@@ -21,5 +21,5 @@ for p in $pids; do
   if wait "$pid"; then s=PASS; else s=FAIL; rc=1; fi
   printf '%-22s %s  %s\n' "$n" "$s" "$(tail -n 1 "build/logs/$n.log")"
 done
-[ $rc -eq 0 ] || echo "see host/build/logs/*.log for details"
+[ $rc -eq 0 ] || echo "see tests/host/build/logs/*.log for details"
 exit $rc

@@ -23,15 +23,13 @@
 #define __VERSION_H__
 
 /*
- * The one place the version is set.  A key reports it in three places:
- * the USB product string ("FIDO2/U2F key (Tomu) v0.1.0"), bcdDevice
- * (major and minor: 0.10) and the three version bytes of the CTAPHID_INIT
- * response.  Each number must stay below 10 (bcdDevice has one digit for
- * the minor number, and the tests read single digits).
+ * The version is set in version.mk at the top of the repository and
+ * handed to the compiler; see there for where a key reports it.
  */
-#define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 1
-#define FW_VERSION_BUILD 0
+#if !defined FW_VERSION_MAJOR || !defined FW_VERSION_MINOR \
+    || !defined FW_VERSION_BUILD
+#error "FW_VERSION_MAJOR, _MINOR and _BUILD must come from version.mk"
+#endif
 
 #define FW_VERSION_STR_(a, b, c) #a "." #b "." #c
 #define FW_VERSION_STR__(a, b, c) FW_VERSION_STR_ (a, b, c)
