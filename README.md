@@ -95,7 +95,7 @@ it before you trust a key with anything.
    ```
 
 4. Unplug the key and plug it in again.  It shows up as
-   `FIDO2/U2F key (Tomu) v1.0.0`.
+   `FIDO2/U2F key (Tomu) v1.0.1`.
 
 **Installing or updating the firmware erases everything on the key**:
 every passkey, the PIN, and the key all other credentials are derived
@@ -216,7 +216,7 @@ for hardware.
 ### Versioning
 
 The version is set in [version.mk](version.mk).  A key reports it in the USB
-product string (`FIDO2/U2F key (Tomu) v1.0.0`), in `bcdDevice`
+product string (`FIDO2/U2F key (Tomu) v1.0.1`), in `bcdDevice`
 (major.minor) and in the version bytes of CTAPHID_INIT, which
 `fido2-token -I` prints.
 
