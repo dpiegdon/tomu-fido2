@@ -22,7 +22,7 @@ firmware:
 - The watchdog stays on and resets a firmware that hangs.
 - The firmware version is reported in the USB product string, in
   bcdDevice and in CTAPHID_INIT.
-- Requires the bootloader toboot-strict.2 or later; linked at 0x2000.
+- Requires the bootloader toboot-strict 3.0 or later; linked at 0x2000.
 - Fixes to the inherited U2F code from a security review; each changed
   file says so in its header.
 - The protocol and storage code also builds for the PC, with a test

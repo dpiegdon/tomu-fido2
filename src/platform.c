@@ -6,7 +6,7 @@
  * Author: Sergei Glushchenko <gl.sergei@gmail.com>
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
- * header for toboot-strict.2 (own magic number, start page 8, no erase
+ * header for toboot-strict 3.0 (own magic number, start page 8, no erase
  * mask), debug lock write, boot_count clear.
  *
  * This file is a part of U2F firmware
@@ -45,20 +45,20 @@
 /*
  * The application header, at offset 0x94 of the first page (tomu-fido2.ld):
  * the structure of a Toboot V2 header, with the magic number of
- * toboot-strict.2 instead of Toboot's TOBOOT_V2_MAGIC: a "page-8 program"
+ * toboot-strict 3.0 instead of Toboot's TOBOOT_V2_MAGIC: a "page-8 program"
  * in toboot-strict's API.md, which requires this magic number together
- * with start = 8.  toboot-strict.2 erases the whole application area
+ * with start = 8.  toboot-strict 3.0 erases the whole application area
  * (pages 8-63, so all persistent storage too) before every download.
  * Upstream Toboot and toboot-strict.1 do not recognise the header, write
  * the image at page 16 and never start it (see the reset-entry assertion
  * in tomu-fido2.ld, and DESIGN.md, "Bootloader").
  *
- * The erase masks are left zero: toboot-strict.2 ignores them, and no
+ * The erase masks are left zero: toboot-strict 3.0 ignores them, and no
  * bootloader that reads them accepts this header, so filled-in masks
  * would only suggest a protection they do not give.  reserved_gen is
  * ignored and reserved_hash filled in by the bootloader.
  */
-#define TOBOOT_STRICT2_MAGIC    0x57c7b002  /* toboot-strict.2 and later */
+#define TOBOOT_STRICT2_MAGIC    0x57c7b002  /* toboot-strict 3.0 and later */
 #define APP_START               8           /* first page of the app area */
 
 static struct toboot_configuration

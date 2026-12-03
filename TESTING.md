@@ -27,31 +27,31 @@ if that update fails, the key needs an SWD probe to recover.
 To enter the bootloader, short the two outer pads of the Tomu with
 tweezers while plugging it in.  The LEDs then alternate red and green and
 `dmesg` shows the bootloader's name and version: `toboot-strict (N)
-<version>` for toboot-strict.2 and later, `Tomu Bootloader (N) <version>`
+<version>` for toboot-strict 3.0 and later, `Tomu Bootloader (N) <version>`
 for older ones.
 
 ## 1. Bootloader
 
-The firmware requires toboot-strict.2 or later (see "Bootloader" in
+The firmware requires toboot-strict 3.0 or later (see "Bootloader" in
 `DESIGN.md`); upstream Toboot and toboot-strict.1 never start
 it.  Always update the bootloader first and install the firmware
 second.
 
 1. Enter the bootloader and look at what `dmesg` shows.  If it is
-   `toboot-strict (N) <version>`, the bootloader is toboot-strict.2 or
+   `toboot-strict (N) <version>`, the bootloader is toboot-strict 3.0 or
    later: go on with part 2.
 2. Otherwise (`Tomu Bootloader (N) v2.0-rc7` for upstream Toboot,
    `Tomu Bootloader (N) v2.0-rc7+toboot-strict.1`), install
-   toboot-strict.2 with its updater, `release/toboot-strict-boosted.dfu`
+   toboot-strict 3.0 with its updater, `release/toboot-strict-boosted.dfu`
    from the toboot-strict repository, as described in that
    repository's README ("Installing or updating the bootloader").  The
    same file works on upstream Toboot, on toboot-strict.1 and on
-   toboot-strict.2 itself.  **Do not unplug the key until its LEDs
+   toboot-strict 3.0 itself.  **Do not unplug the key until its LEDs
    blink again.**  That repository's TESTING.md describes the optional check
    `tests/check_dfu_erase.py`; do not use its `--erase-test` option
    after part 2, it erases the firmware.
 3. **Check:** after replugging into the bootloader, `dmesg` shows
-   `toboot-strict (N) v2.0-rc7+toboot-strict.2` (or later).
+   `toboot-strict (N) v3.0` (or later).
 
 What the key does in between: installing the updater erases the old
 firmware and its storage (device key, PIN, credentials), and the
@@ -76,7 +76,7 @@ erases this firmware and its storage.
 
 ## 2. Firmware
 
-1. In the bootloader (toboot-strict.2 or later, see part 1):
+1. In the bootloader (toboot-strict 3.0 or later, see part 1):
 
    ```
    dfu-util -d 1209:70b1 -D src/build/tomu-fido2.bin

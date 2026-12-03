@@ -7,7 +7,7 @@ Guided feature test for the tomu-fido2 firmware on a real key.
 
     python3 hwtest.py
 
-The key must run this firmware under the bootloader toboot-strict.2 or
+The key must run this firmware under the bootloader toboot-strict 3.0 or
 later: update the bootloader first, then flash src/build/tomu-fido2.bin
 (see TESTING.md at the top of the repository for the order of steps).
 

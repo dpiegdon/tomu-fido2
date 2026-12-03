@@ -15,7 +15,7 @@ __process5_stack_size__  = 0x0180; /* rng            (depth  208)       */
 __process6_stack_size__  = 0x0170; /* csn (touch)    (depth  152)       */
 
 /*
- * Flash (64 one-KiB pages): the bootloader (toboot-strict.2) in pages
+ * Flash (64 one-KiB pages): the bootloader (toboot-strict 3.0) in pages
  * 0-7; the application area, pages 8-63, which the bootloader erases as a
  * whole before every firmware download.  This firmware starts at page 8
  * (0x2000) and keeps its persistent storage at the top of the flash:

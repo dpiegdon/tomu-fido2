@@ -2,7 +2,7 @@
  * store.c - persistent storage and credential key derivation
  *
  * Flash layout (see tomu-fido2.ld), all at the top of the flash.  The
- * bootloader (toboot-strict.2) erases it with the rest of the application
+ * bootloader (toboot-strict 3.0) erases it with the rest of the application
  * area when a firmware download starts:
  *
  *   1 page   device key

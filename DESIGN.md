@@ -131,11 +131,11 @@ without a directory are in `src/`.
 
 ## Bootloader
 
-**This firmware requires toboot-strict.2 or later**, the fork of the
+**This firmware requires toboot-strict 3.0 or later**, the fork of the
 Tomu's Toboot bootloader maintained alongside it (<https://github.com/dpiegdon/tomu-strict>).  Its interface is
 specified in the toboot-strict repository's `API.md`.  In bootloader
 mode it shows up as `toboot-strict (N) <version>` (USB ID 1209:70b1, as
-before).  toboot-strict.2 keeps itself in flash pages 0 to 7.  It
+before).  toboot-strict 3.0 keeps itself in flash pages 0 to 7.  It
 installs one program at a time: either a program like this firmware,
 linked at page 8 (0x2000) with a header carrying the toboot-strict magic
 number 0x57c7b002 and start page 8 (`platform.c`), or an ordinary Tomu
@@ -175,7 +175,7 @@ you rely on it.
   laboratory attacks were not considered.
 * **The bootloader is part of the protection.**  Anybody who can plug
   the key in can enter the bootloader (short the pads) and download
-  firmware.  toboot-strict.2 erases the whole application area, storage
+  firmware.  toboot-strict 3.0 erases the whole application area, storage
   included, before it writes anything, and it looks only at the first
   word of page 8 and at the vectors and header of the installed
   program, so nothing the firmware stores (host data in the credential
@@ -308,10 +308,10 @@ after flashing.
   log (counter, PIN hash, retries), `RK_PAGES` pages of resident
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
   and about 7.3 KiB are free for code.  The header's erase masks are
-  zero: toboot-strict.2 ignores them (it erases pages 8 to 63 anyway).
+  zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
-  can put a device key and counter into them; toboot-strict.2 does not
+  can put a device key and counter into them; toboot-strict 3.0 does not
   program all-ones words, so those pages stay erased and cost no
   programming time.  A
   resident credential slot (256 bytes, `struct rk`): marker, RP ID hash,

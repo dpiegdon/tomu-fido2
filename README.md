@@ -8,7 +8,7 @@ a key for tools that derive secrets from it (`hmac-secret`).  You confirm
 each use by touching the pads.
 
 It **requires the bootloader
-[toboot-strict](https://github.com/dpiegdon/tomu-strict), version 2 or
+[toboot-strict](https://github.com/dpiegdon/tomu-strict), version 3.0 or
 later**; under stock Toboot it does not start.
 
 Repository: <https://github.com/dpiegdon/tomu-fido2>
@@ -30,7 +30,7 @@ tomu-fido2 is a fork of the U2F firmware from
 | Extensions | none | `hmac-secret`, `credProtect` |
 | OpenSSH | `ecdsa-sk` | `ecdsa-sk`, also resident and PIN-protected keys |
 | Storage | device key and counter | device key, counter, PIN state and passkeys; consistent after a power cut at any moment |
-| Bootloader | Toboot | toboot-strict.2 or later |
+| Bootloader | Toboot | toboot-strict 3.0 or later |
 | Secrets at a firmware update | whatever the bootloader leaves | always erased before the new firmware is written |
 
 Only ES256 (ECDSA P-256) is supported.  There is no built-in user
@@ -74,17 +74,18 @@ it before you trust a key with anything.
 
 ### Installing
 
-1. Install toboot-strict.2 or later, as its
+1. Install toboot-strict 3.0 or later, as its
    [README](https://github.com/dpiegdon/tomu-strict) describes.
 2. Enter the bootloader (short the two outer pads while plugging the Tomu
    in; the LEDs alternate red and green) and install the firmware:
 
    ``` sh
-   dfu-util -d 1209:70b1 -D tomu-fido2.bin
+   make install
    ```
 
-   The tested image of each released version is in [dist/](dist/); your
-   own build is `src/build/tomu-fido2.bin`.
+   This installs the newest released image from [dist/](dist/) with
+   `dfu-util -d 1209:70b1 -D <image>`.  Your own build is
+   `src/build/tomu-fido2.bin`.
 
 3. On Linux, give yourself access to the key, for example in
    `/etc/udev/rules.d/10-tomu.rules`:
@@ -183,6 +184,7 @@ make            # builds src/build/tomu-fido2.bin
 make test       # tests on the PC; needs python3 with fido2, cryptography, pytest
 make release    # both, then the image with checksums in release/
 make dist       # the same, then stores the image in dist/ (when tagging a version)
+make install    # installs the newest image in dist/ with dfu-util
 ```
 
 Build options (`make -C src ...`, after `make clean`):
