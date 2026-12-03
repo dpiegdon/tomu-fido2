@@ -125,6 +125,11 @@ without a directory are in `src/`.
   the 10 s window for a reset start afresh, as after unplugging; stored
   data is kept.  Waiting for a touch, or for a program that does not
   fetch an answer, does not count as a hang.
+* USB serial number: eight hex digits made from the chip's unique
+  number, so that keys can be told apart (`lsusb -v`, `dmesg`).  It does
+  not reveal that number, but it is a fixed identifier of the key that
+  every program on the computer can read, like the serial number of any
+  USB device.  It does not change with a reset or a firmware update.
 * CTAPHID channels do not separate programs from each other: every
   program with access to the key can use any channel and sees all
   responses.
@@ -132,7 +137,7 @@ without a directory are in `src/`.
 ## Bootloader
 
 **This firmware requires toboot-strict 3.0 or later**, the fork of the
-Tomu's Toboot bootloader maintained alongside it (<https://github.com/dpiegdon/tomu-strict>).  Its interface is
+Tomu's Toboot bootloader maintained alongside it (<https://github.com/dpiegdon/toboot-strict>).  Its interface is
 specified in the toboot-strict repository's `API.md`.  In bootloader
 mode it shows up as `toboot-strict (N) <version>` (USB ID 1209:70b1, as
 before).  toboot-strict 3.0 keeps itself in flash pages 0 to 7.  It

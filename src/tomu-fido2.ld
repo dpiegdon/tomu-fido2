@@ -12,7 +12,7 @@ __process2_stack_size__  = 0x0100; /* blk            (depth  104)       */
 __process3_stack_size__  = 0x0180; /* usb-hid        (depth  200)       */
 __process4_stack_size__  = 0x0a00; /* u2f-hid/CTAP2  (depth 2096)       */
 __process5_stack_size__  = 0x0180; /* rng            (depth  208)       */
-__process6_stack_size__  = 0x0170; /* csn (touch)    (depth  152)       */
+__process6_stack_size__  = 0x0168; /* csn (touch)    (depth  152)       */
 
 /*
  * Flash (64 one-KiB pages): the bootloader (toboot-strict 3.0) in pages

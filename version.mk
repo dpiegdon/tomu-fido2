@@ -2,12 +2,12 @@
 # Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
 #
 # The version of the tomu-fido2 firmware, set here and nowhere else.  A key
-# reports it in the USB product string ("FIDO2/U2F key (Tomu) v0.1.0"), in
+# reports it in the USB product string ("FIDO2/U2F key (Tomu) v1.0.0"), in
 # bcdDevice (major.minor) and in the version bytes of CTAPHID_INIT; the
 # release images are named after it.  Each number must be 0 to 9.
 
-VERSION_MAJOR = 0
-VERSION_MINOR = 1
+VERSION_MAJOR = 1
+VERSION_MINOR = 0
 VERSION_BUILD = 0
 
 VERSION      = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_BUILD)

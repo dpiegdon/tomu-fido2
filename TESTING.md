@@ -86,7 +86,8 @@ erases this firmware and its storage.
 
 2. Unplug and plug in normally.  **Check:** `dmesg` shows a HID device
    `0483:cdab`, manufacturer `tomu-fido2`, product
-   `FIDO2/U2F key (Tomu) v0.1.0` (the firmware version).  The red LED flashes briefly.
+   `FIDO2/U2F key (Tomu) v1.0.0` (the firmware version) and
+   a serial number of eight hex digits.  The red LED flashes briefly.
 3. Run the guided test and follow its prompts:
 
    ```

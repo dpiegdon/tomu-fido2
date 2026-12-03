@@ -41,6 +41,7 @@
 #include "usb-hid.h"
 #include "platform.h"
 #include "version.h"
+#include <mcu/efm32.h>
 
 #define ENDP0_RXADDR        (0x040)
 #define ENDP0_TXADDR        (0x080)
@@ -182,7 +183,7 @@ static const uint8_t usb_string1[] = {
 };
 
 /* The product name with the firmware version, "FIDO2/U2F key (Tomu)
-   v0.1.0", as UTF-16 without the terminating zero. */
+   v1.0.0", as UTF-16 without the terminating zero. */
 #define PRODUCT u"FIDO2/U2F key (Tomu) v" FW_VERSION_STRING
 #define PRODUCT_CHARS (sizeof (PRODUCT) / 2 - 1)
 
@@ -201,13 +202,33 @@ _Static_assert (sizeof (usb_string1) == 10*2+2
                 && sizeof (usb_string2) < 256, "string bLength");
 
 /*
- * Serial Number string.
+ * Serial number string: eight hex digits, made from the chip's unique
+ * number (DEVINFO) so that two keys very likely differ.  The number is
+ * mixed and folded to 32 bits, so the serial does not reveal it; it is
+ * still a fixed identifier of this key, which every program on the host
+ * can read.  Filled in on request; a word array, because the USB driver
+ * wants an aligned buffer.
  */
-static const uint8_t usb_string3[28] = {
-  28,                                    /* bLength */
-  STRING_DESCRIPTOR,                    /* bDescriptorType */
-  '0', 0,  '.', 0,  '0', 0, '0', 0, /* Version number */
-};
+#define SERIAL_DIGITS 8
+static uint16_t usb_string3[1 + SERIAL_DIGITS];
+
+static void
+serial_string (void)
+{
+  uint32_t x = DEVINFO->UNIQUEL ^ (DEVINFO->UNIQUEH * 0x9e3779b1);
+  int i;
+
+  /* The finalizer of MurmurHash3. */
+  x ^= x >> 16;
+  x *= 0x85ebca6b;
+  x ^= x >> 13;
+  x *= 0xc2b2ae35;
+  x ^= x >> 16;
+
+  usb_string3[0] = (STRING_DESCRIPTOR << 8) | sizeof (usb_string3);
+  for (i = 1; i <= SERIAL_DIGITS; i++, x <<= 4)
+    usb_string3[i] = "0123456789ABCDEF"[x >> 28];
+}
 
 
 #define NUM_INTERFACES 1
@@ -325,7 +346,8 @@ usb_get_descriptor (struct usb_dev *dev)
               size = sizeof (usb_string2);
               break;
             case 3:
-              str = usb_string3;
+              serial_string ();
+              str = (const uint8_t *) usb_string3;
               size = sizeof (usb_string3);
               break;
             default:

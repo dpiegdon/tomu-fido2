@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0 (unreleased)
+## 1.0.0
 
 The first version of tomu-fido2, a fork of the U2F firmware for Tomu
 (im-tomu/chopstx, branch `efm32`, commit `449b9e5`).  Compared with that
@@ -22,6 +22,8 @@ firmware:
 - The watchdog stays on and resets a firmware that hangs.
 - The firmware version is reported in the USB product string, in
   bcdDevice and in CTAPHID_INIT.
+- The USB serial number is derived from the chip's unique number instead
+  of being "0.00" on every key.
 - Requires the bootloader toboot-strict 3.0 or later; linked at 0x2000.
 - Fixes to the inherited U2F code from a security review; each changed
   file says so in its header.
