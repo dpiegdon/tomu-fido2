@@ -1,112 +1,102 @@
 # tomu-fido2
 
-A FIDO2 and U2F security key firmware for the original
+tomu-fido2 is a FIDO2 and U2F security-key firmware for the original
 [Tomu](https://tomu.im/), the USB board that fits inside the port
-(Silicon Labs EFM32HG309, Cortex-M0+, 64 KiB flash, 8 KiB RAM).
+(EFM32HG309, Cortex-M0+, 64 KiB flash, 8 KiB RAM).  With it a Tomu works
+as a passkey and second-factor device for websites, as an SSH key, and as
+a key for tools that derive secrets from it (`hmac-secret`).  You confirm
+each use by touching the pads.
 
-It makes a Tomu usable as a FIDO2 authenticator: passkeys and other
-credentials with or without a PIN, the `hmac-secret` and `credProtect`
-extensions, listing and deleting passkeys (credential management), OpenSSH
-resident keys, and U2F for services that still use it.  Features, limits and build instructions
-are in [firmware/README.md](firmware/README.md).
+It **requires the bootloader
+[toboot-strict](https://github.com/dpiegdon/tomu-strict), version 2 or
+later**; under stock Toboot it does not start.
 
-**Read the [Security](firmware/README.md#security) section before you
-trust a key with anything.**  A Tomu has no secure element, and the
-protection of the keys also depends on the bootloader: **the firmware
-requires [toboot-strict.2](#the-bootloader) or later**; stock Toboot
-does not start it.
+This is an independent hobby project, not certified by, endorsed by or
+affiliated with the FIDO Alliance, the Tomu project or the authors of the
+software it builds on.
 
-This is an independent hobby project.  It is not certified by, endorsed
-by or affiliated with the FIDO Alliance, the Tomu project or the authors
-of the software it builds on.
+## How it differs from the U2F firmware for Tomu
 
-## Origin
+tomu-fido2 is a fork of the U2F firmware from
+[im-tomu/chopstx](https://github.com/im-tomu/chopstx) (branch `efm32`).
 
-tomu-fido2 is a fork.  It is distributed under another name so that it
-is not mistaken for the projects it comes from, which are:
+| | U2F firmware | tomu-fido2 |
+|---|---|---|
+| Protocols | U2F | FIDO2 (CTAP 2.0) and U2F |
+| Passkeys (discoverable credentials) | no | 32, with listing and deletion |
+| PIN | no | optional |
+| Extensions | none | `hmac-secret`, `credProtect` |
+| OpenSSH | `ecdsa-sk` | `ecdsa-sk`, also resident and PIN-protected keys |
+| Storage | device key and counter | device key, counter, PIN state and passkeys; consistent after a power cut at any moment |
+| Bootloader | Toboot | toboot-strict.2 or later |
+| Secrets at a firmware update | whatever the bootloader leaves | always erased before the new firmware is written |
 
-* **The U2F firmware for Tomu** by Sergei Glushchenko, from the `efm32`
-  branch of [im-tomu/chopstx](https://github.com/im-tomu/chopstx)
-  (commit `449b9e5`).  It provided the USB HID transport, U2F, the touch
-  sensing and the EFM32 port.  It lives in `firmware/` (the directory was
-  called `u2f/`).
-* **[Chopstx](https://git.gniibe.org/cgit/chopstx/chopstx.git)** 1.4 by
-  NIIBE Yutaka (Flying Stone Technology), the thread library underneath.
-  Its sources are at the top level of this repository, its own README is
-  [README.chopstx](README.chopstx).
-* **[Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG** by NIIBE
-  Yutaka (Free Software Initiative of Japan): the P-256 arithmetic and
-  the random number generator, which the U2F firmware already used.
-* **SHA-256** by Brian Gladman, as adapted in Gnuk.
+Only ES256 (ECDSA P-256) is supported.  There is no built-in user
+verification other than the PIN.
 
-What tomu-fido2 adds to that:
+## Why: the threat model
 
-* FIDO2 (CTAP 2.0, and the credential management prototype of CTAP
-  2.1): `ctap2.c`, with a small CBOR reader and writer and AES-256 for
-  the PIN protocol.
-* New flash storage (`store.c`): a device key, a signature counter and
-  PIN state that survive power loss at any moment, resident credentials.
-* A reworked transport: CTAPHID_CBOR, keepalive, cancel.
-* Changes to the inherited code following a security review; each
-  changed file says so in its header.
-* A build of the protocol code for the PC with an emulated flash and a
-  test suite (`firmware/host/`), and a guided test for a real key
-  (`firmware/hwtest.py`).
-* Everything Chopstx carries for other processors, boards and examples
-  has been removed.
+A FIDO key holds private keys that must never leave it, and uses them only
+when the person holding it agrees.
 
-The history of the upstream repositories is kept in this one; the first
-commit of this fork follows `449b9e5`.
+What tomu-fido2 protects against:
 
-## The bootloader
+* **Phishing and stolen passwords.**  A credential works only for the
+  site it was made for, and only with a touch.
+* **Software on your computer reading the keys.**  No command returns a
+  private key.
+* **Someone who finds or borrows the key**, if you set a PIN: passkeys are
+  not listed or used without it, and eight wrong PINs block it.
+* **Someone who installs their own firmware to read the flash.**  The
+  debug port is locked, and toboot-strict erases the whole key before it
+  installs anything.  This is why stock Toboot, which can be made to skip
+  the erase, is not supported.
 
-A Tomu runs the Toboot bootloader, which is also how firmware gets onto
-it.  The firmware relies on the bootloader to erase its secrets before
-anything else is written to the flash.  Released versions of Toboot do
-not do that reliably.  **toboot-strict** is a fork of Toboot that does;
-it is maintained alongside this firmware in its own repository.
+What it does not protect against:
 
-**This firmware requires toboot-strict.2 or later.**  That version
-occupies flash pages 0 to 7 and erases all of pages 8 to 63 before
-every download.  It installs programs like this firmware, linked at
-page 8 (0x2000) with toboot-strict's own header magic number, as well
-as ordinary Tomu applications linked at page 16.  Upstream Toboot and
-toboot-strict.1 do not know that magic: they write this firmware to the
-wrong place (`dfu-util` ends with an error) and never start it.  In bootloader mode toboot-strict.2
-shows up as `toboot-strict (N) <version>` (`dmesg`, `dfu-util -l`);
-older versions show `Tomu Bootloader (N) <version>`.  Update the
-bootloader first, then install the firmware: [TESTING.md](TESTING.md)
-has the order of steps, the toboot-strict repository's README how to
-update (or go back to upstream Toboot), and the
-[firmware README](firmware/README.md#bootloader) the details.
+* **Laboratory attacks.**  A Tomu has no secure element; fault injection
+  and chip-level attacks were not considered.
+* **A program on your computer that asks first.**  The key has no display:
+  a touch confirms whichever request is waiting.  The LED colour is the
+  only hint (see below).
+* **Use without a PIN.**  Whoever holds a key without a PIN can use every
+  credential on it.
+* **Loss.**  Nothing can be backed up, and every firmware update erases
+  the key.  Keep a second way into whatever it protects.
 
-## Layout
+The details, and what a PIN does and does not cover, are in the
+[Security](firmware/README.md#security) section of the reference.  Read
+it before you trust a key with anything.
 
-| Path | Content |
-|---|---|
-| `firmware/` | The firmware, its documentation and tests |
-| `firmware/host/` | Protocol code built for the PC, test suite |
-| `firmware/hwtest.py` | Guided test on a real key (resets the key) |
-| `chopstx.c`, `entry.c`, `eventflag.c`, `mcu/`, `board/`, `rules.mk`, … | Chopstx, cut down to the EFM32 port |
-| `TESTING.md` | Test procedure for a real key, bootloader and firmware |
-| `LICENSES.md` | Who holds the copyright on what, and under which license |
+## Using it
 
-## Quick start
+### Installing
 
-``` sh
-sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
-                 dfu-util openssl python3
-make
-# Tomu with toboot-strict.2 or later, in bootloader mode
-# (LEDs alternate red/green):
-dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
-```
+1. Install toboot-strict.2 or later, as its
+   [README](https://github.com/dpiegdon/tomu-strict) describes.
+2. Enter the bootloader (short the two outer pads while plugging the Tomu
+   in; the LEDs alternate red and green) and install the firmware:
 
-Flashing erases every key on the device.  Details, including how to keep
-credentials across updates, are in
-[firmware/README.md](firmware/README.md).
+   ``` sh
+   dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
+   ```
 
-## Using the key
+3. On Linux, give yourself access to the key, for example in
+   `/etc/udev/rules.d/10-tomu.rules`:
+
+   ```
+   ACTION=="add|change", KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="cdab", TAG+="uaccess"
+   ```
+
+4. Unplug the key and plug it in again.  It shows up as
+   `FIDO2/U2F key (Tomu) v0.1.0`.
+
+**Installing or updating the firmware erases everything on the key**:
+every passkey, the PIN, and the key all other credentials are derived
+from.  Every registration made with it has to be made again.
+
+Websites and programs then use the key like any other FIDO2 key; try it
+at <https://webauthn.io>.
 
 ### LEDs
 
@@ -171,15 +161,80 @@ Stored SSH keys and passkeys are listed with `fido2-token -L -r
 -L -k ssh: /dev/hidraw5`, and deleted with `fido2-token -D -i
 <credential id> /dev/hidraw5`.  A deleted key stops working.
 
-More on what the key does and does not do is in
-[firmware/README.md](firmware/README.md).
+### Wiping the key
 
-## License
+`fido2-token -R /dev/hidraw5`, within 10 seconds of plugging the key in;
+touch it when both LEDs blink.  This removes every credential and the
+PIN.
+
+## Fine print
+
+### Building and testing
+
+``` sh
+sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
+                 dfu-util openssl python3
+make            # builds firmware/build/tomu-fido2.bin
+make test       # tests on the PC; needs python3 with fido2, cryptography, pytest
+```
+
+Build options (`make -C firmware ...`, after `make -C firmware clean`):
+
+* `RK_PAGES=n`: flash pages for passkeys, 2 to 16; the default, 9, holds
+  32.
+* `WATCHDOG=0`: no watchdog.  By default the key resets itself if the
+  firmware hangs for about 16 s.
+* `ENFORCE_DEBUG_LOCK=0`: leave the debug port open.
+
+The tests run the firmware's protocol and storage code on the PC against
+an emulated flash, including power cuts and worn flash, and drive it with
+python-fido2 and, where installed, the real `ssh-keygen` and
+`fido2-token`.  `python3 firmware/hwtest.py` is a guided test on a real
+key (it wipes the key); [TESTING.md](TESTING.md) is the whole procedure
+for hardware.
+
+| Path | Content |
+|---|---|
+| `firmware/` | The firmware; [firmware/README.md](firmware/README.md) is the reference: exact behaviour, limits, security, internals |
+| `firmware/host/` | The firmware built for the PC, and the tests |
+| `chopstx.c`, `entry.c`, `eventflag.c`, `mcu/`, `board/`, `rules.mk` | Chopstx, cut down to the EFM32 port |
+
+### Versioning
+
+The version is set in `firmware/version.h`.  A key reports it in the USB
+product string (`FIDO2/U2F key (Tomu) v0.1.0`), in `bcdDevice`
+(major.minor) and in the version bytes of CTAPHID_INIT, which
+`fido2-token -I` prints.
+
+The USB ID `0483:cdab` is the one of the U2F firmware this is based on,
+kept so that existing udev rules keep working.
+
+### Licensing and origin
 
 GNU General Public License, version 3 or (at your option) any later
 version; see [COPYING](COPYING).  No other license is possible for the
 firmware as a whole, because of the code it is built on.
 [LICENSES.md](LICENSES.md) lists the parts, their copyright holders and
 what a distributor has to do.
+
+tomu-fido2 is built on:
+
+* the **U2F firmware for Tomu** by Sergei Glushchenko
+  ([im-tomu/chopstx](https://github.com/im-tomu/chopstx), branch `efm32`,
+  commit `449b9e5`): USB HID transport, U2F, touch sensing, the EFM32
+  port;
+* **[Chopstx](https://git.gniibe.org/cgit/chopstx/chopstx.git)** 1.4 by
+  NIIBE Yutaka (Flying Stone Technology), the thread library; its own
+  README is [README.chopstx](README.chopstx);
+* **[Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG** by NIIBE
+  Yutaka (Free Software Initiative of Japan): P-256 arithmetic and the
+  random number generator;
+* **SHA-256** by Brian Gladman, as adapted in Gnuk.
+
+New in tomu-fido2: FIDO2 (`ctap2.c`, CBOR, AES-256 for the PIN protocol),
+the flash storage (`store.c`), the reworked CTAPHID transport, changes to
+the inherited code after a security review (each changed file says so in
+its header), and the tests.  The history of the upstream repositories is
+kept in this one.
 
 Copyright of the parts written for tomu-fido2: (C) 2026 David Piegdon.

@@ -1,18 +1,8 @@
-# tomu-fido2 firmware
+# tomu-fido2 firmware: reference
 
-FIDO2 (CTAP 2.0) and U2F (CTAP1) security key firmware for the
-[Tomu](https://tomu.im/) (EFM32HG309, 64 KiB flash, 8 KiB RAM).  Touch the pads to confirm user
-presence.
-
-**It needs the bootloader toboot-strict.2 or later** (see
-[Bootloader](#bootloader)): the firmware is linked for its flash layout
-and carries its header, and relies on it to erase the secrets before
-any firmware download.  Install the bootloader first, then the
-firmware.
-
-This directory started as the U2F firmware for Tomu by Sergei
-Glushchenko; see the [README](../README.md) one level up for the origin
-of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
+Exact behaviour, limits, security properties and internals of the
+firmware.  What it is, how to install and use it, and how to build and
+test it are in the [README](../README.md) one level up.
 
 ## Features
 
@@ -22,8 +12,7 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
 * **Setting the first PIN needs a touch** (not in CTAP: see Security).
   Programs do not ask for this touch, since no other key needs it: when
   you set a PIN, both LEDs blink and the key waits up to 30 s for you to
-  touch it.  `fido2-token -S` and python-fido2 wait; other programs were
-  not tried.  Changing the PIN needs the old one, no touch.
+  touch it.  Changing the PIN needs the old one, no touch.
 * Extensions hmac-secret and credProtect (CTAP 2.1, levels 1 to 3).
 * Resident (discoverable) credentials: 4 per flash page, of which one
   page's worth is kept free so that space is always reclaimable, i.e. 32
@@ -32,8 +21,7 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   an existing account: delete one first.
 * Credential management: list relying parties and passkeys, delete a
   passkey (`fido2-token -L`, `-L -r`, `-L -k`, `-D -i`, python-fido2's
-  `CredentialManagement`; the security key settings of Chrome and Windows
-  use the same command, but have not been tried yet).  This is the
+  `CredentialManagement`).  This is the
   prototype of CTAP 2.1 (command 0x41, getInfo version `FIDO_2_1_PRE`
   and option `credentialMgmtPreview`), authorised with the PIN protocol 1
   token, without updateUserInformation.  OpenSSH resident keys
@@ -143,8 +131,7 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
 ## Bootloader
 
 **This firmware requires toboot-strict.2 or later**, the fork of the
-Tomu's Toboot bootloader maintained alongside it (see the
-[top-level README](../README.md#the-bootloader)).  Its interface is
+Tomu's Toboot bootloader maintained alongside it (<https://github.com/dpiegdon/tomu-strict>).  Its interface is
 specified in the toboot-strict repository's `API.md`.  In bootloader
 mode it shows up as `toboot-strict (N) <version>` (USB ID 1209:70b1, as
 before).  toboot-strict.2 keeps itself in flash pages 0 to 7.  It
@@ -171,8 +158,7 @@ entry of what it wrote, an address in page 8 where the firmware is not.
 The firmware is therefore never started there: the key faults, and
 after three failed boots the bootloader stays in DFU mode.  (This holds
 because the reset entry and every other vector of the image's first
-table are 0 or below 0x4000, which the linker script checks.  It is
-read from the bootloaders' source, not tried on a key.)  Update the bootloader first, then install the firmware; see
+table are 0 or below 0x4000, which the linker script checks.)  Update the bootloader first, then install the firmware; see
 [TESTING.md](../TESTING.md) for the order and what the key does in
 between.  The firmware itself does not check which bootloader it runs
 under: under any other bootloader it never gets to run.
@@ -251,87 +237,6 @@ you rely on it.
 * The U2F attestation key is generated per build and is the same in every
   key flashed from that build.  The AAGUID is fixed.
 
-## Testing
-
-* `host/`: the protocol code built for the PC with an emulated flash,
-  driven by python-fido2.  `make test` in `host/` (needs python3 with
-  fido2, cryptography and pytest).  Where `ssh-keygen` and libfido2 are
-  installed, `tests/test_openssh.py` also runs the unmodified OpenSSH
-  (and `fido2-token`, if installed or given as `FIDO2_TOKEN=`) against
-  the simulator, through `host/fidoshim.c` preloaded into them.
-  `host/storecheck` checks the credential store against a model; `make
-  test` runs it for a few seconds, `make stress` in `host/` for some
-  minutes.
-* `hwtest.py`: guided test of all features on a real key.  It tells you
-  when to touch and when to replug.  **It resets the key.**
-
-## Building
-
-### Requirements
-
-* GNU toolchain for ARM (`arm-none-eabi-gcc`) and newlib.  Debian/Ubuntu:
-  `sudo apt install build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi`.
-  macOS: `brew tap osx-cross/arm && brew install arm-gcc-bin`.
-* OpenSSL and Python 3 (standard library only), to generate the U2F
-  attestation certificate on the first build.
-
-### Build
-
-In a checkout of this repository:
-
-``` sh
-cd firmware
-make
-```
-
-The image is `build/tomu-fido2.bin`.  `make` in the top directory does
-the same; `make test` there runs the tests on the PC (see Testing above).
-
-Options:
-
-* `make RK_PAGES=n` sets the number of flash pages for resident
-  credentials (4 slots per page, one page's worth kept free; at least
-  2).  The linker checks that the code still fits.
-* `make ENFORCE_DEBUG_LOCK=0` disables the readout protection, which is
-  enabled by default.
-
-### Flashing
-
-With toboot-strict.2 or later installed (see [Bootloader](#bootloader)),
-in the bootloader (short the two outer pads while plugging the key in;
-the LEDs alternate red and green, `dmesg` shows `toboot-strict (N) ...`):
-
-``` sh
-dfu-util -v -d 1209:70b1 -D build/tomu-fido2.bin
-```
-
-**Warning:** flashing erases all of the key's storage: the device key,
-the signature counter, the PIN and the resident credentials (the
-bootloader does this when the download starts).
-Every credential made with the key stops working, unless you injected
-the device key (see below).  This also applies when you flash this
-firmware over the old U2F-only firmware: its existing U2F registrations
-are lost, unless its key had been injected and you inject the same key
-again.
-
-### udev rule
-
-On Linux, give yourself access to the device, e.g. in
-`/etc/udev/rules.d/10-tomu.rules`:
-
-```
-ACTION=="add|change", KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="cdab", TAG+="uaccess"
-```
-
-The key shows up as "FIDO2/U2F key (Tomu) v0.1.0", manufacturer
-"tomu-fido2".  The version (`firmware/version.h`) is also in bcdDevice
-(major.minor, `0.10`) and in the version bytes of the CTAPHID_INIT
-response (`fido2-token -I` prints them as major, minor, build).
-The USB ID `0483:cdab` (vendor ID of STMicroelectronics) is the one of
-the U2F firmware for Tomu this is based on; it is kept deliberately, so
-that existing udev rules and setups for that firmware keep working (see
-[LICENSES.md](../LICENSES.md)).
-
 ## Injecting the device key
 
 The firmware generates a random device key on its first boot; all
@@ -341,7 +246,7 @@ place, and inject it into the firmware image before every flashing:
 
 ``` sh
 openssl ecparam -name prime256v1 -genkey -noout -outform der -out key.der
-./inject_key.py --key key.der --ctr 1001
+./inject_key.py --key key.der --ctr 1001      # in firmware/, after make
 ```
 
 This patches the `.flash_storage` section of `build/tomu-fido2.elf` and writes

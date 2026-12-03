@@ -11,7 +11,7 @@ if that update fails, the key needs an SWD probe to recover.
 
 ## What you need
 
-* A PC with Linux and the key's udev rules (see `firmware/README.md`);
+* A PC with Linux and the key's udev rule (see `README.md`);
   until they are in place, run the `dfu-util` and `python3` commands with
   `sudo`.
 * `dfu-util`.
@@ -44,10 +44,10 @@ second.
    `Tomu Bootloader (N) v2.0-rc7+toboot-strict.1`), install
    toboot-strict.2 with its updater, `release/toboot-strict-boosted.dfu`
    from the toboot-strict repository, as described in that
-   repository's README ("Installing or updating toboot-strict.2").  The
+   repository's README ("Installing or updating the bootloader").  The
    same file works on upstream Toboot, on toboot-strict.1 and on
    toboot-strict.2 itself.  **Do not unplug the key until its LEDs
-   blink again.**  The README also describes the optional check
+   blink again.**  That repository's TESTING.md describes the optional check
    `tests/check_dfu_erase.py`; do not use its `--erase-test` option
    after part 2, it erases the firmware.
 3. **Check:** after replugging into the bootloader, `dmesg` shows
@@ -71,7 +71,7 @@ tried).  Update
 the bootloader and flash the firmware again.
 
 To go back to upstream Toboot, use upstream's own updater as described
-in "Going back to upstream Toboot" in the toboot-strict README; it
+in "Going back to Toboot" in the toboot-strict README; it
 erases this firmware and its storage.
 
 ## 2. Firmware
@@ -174,4 +174,4 @@ The key is empty and has no PIN after `hwtest.py`.
 Power loss during a flash write, wear of the flash, the randomness of the
 noise source, and attacks that need physical access.  The first two are
 covered by the tests on the emulated flash; the others are described in
-the README's security section.
+the security section of `firmware/README.md`.

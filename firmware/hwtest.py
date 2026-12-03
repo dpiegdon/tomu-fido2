@@ -12,7 +12,7 @@ later: update the bootloader first, then flash build/tomu-fido2.bin
 (see ../TESTING.md for the order of steps and README.md, "Bootloader").
 
 Needs python-fido2 (1.2 or 2.x) and cryptography, and access to the
-key's hidraw device (see the udev rule in README.md).  The script tells
+key's hidraw device (see the udev rule in ../README.md).  The script tells
 you when to touch the key and when to unplug and replug it, checks every
 answer itself and prints one PASS/FAIL line per feature.
 
