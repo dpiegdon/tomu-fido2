@@ -106,6 +106,74 @@ Flashing erases every key on the device.  Details, including how to keep
 credentials across updates, are in
 [firmware/README.md](firmware/README.md).
 
+## Using the key
+
+### LEDs
+
+| LEDs | Meaning | What to do |
+|---|---|---|
+| Green blinks steadily | A FIDO2 request (browser passkey, `ssh`, `fido2-token`, crede) waits for a touch, for up to 30 s | Touch the key if you started the request |
+| Red blinks steadily | A U2F request (older "security key" logins) waits for a touch | Touch the key if you started the request |
+| Red and green blink together | Something irreversible waits for a touch: wiping the key (reset), or setting its first PIN | Touch only if you asked for exactly that |
+| A short flash | The key is plugged in (red) or has just handled a message; no touch is wanted | Nothing |
+| Red and green alternate | The bootloader is running, not the firmware | Flash a firmware, or replug without shorting the pads |
+
+The key can not show which website or program is asking.  A blinking
+LED you did not expect, or a colour you did not expect, means another
+program is talking to the key: do not touch it.
+
+### PIN
+
+The key works without a PIN.  Set one to protect passkeys against
+whoever finds the key, and to list or delete what is stored on it:
+
+``` sh
+fido2-token -L                  # the key's device path, e.g. /dev/hidraw5
+fido2-token -S /dev/hidraw5     # set a PIN; touch when both LEDs blink
+fido2-token -C /dev/hidraw5     # change it
+```
+
+`fido2-token -S` does not say that it waits for a touch.  Three wrong
+PINs in a row block the PIN until the key is replugged, eight in total
+block it for good; only a reset (which wipes the key) helps then.
+
+### SSH
+
+OpenSSH 8.3 or later.  Each step asks for one touch (green LED).
+
+``` sh
+ssh-keygen -t ecdsa-sk -f ~/.ssh/id_tomu
+```
+
+creates a key pair whose private half stays in the Tomu.  The file
+`~/.ssh/id_tomu` holds only a handle that is useless without the key
+and a touch, so the passphrase `ssh-keygen` offers for it can stay
+empty.  Put `~/.ssh/id_tomu.pub` into `authorized_keys` as usual.
+
+Options (they can be combined):
+
+* `-O resident` also stores the handle on the Tomu, so that it can be
+  fetched again on another computer:
+
+  ``` sh
+  cd ~/.ssh && ssh-keygen -K    # needs a PIN on the key; no touch
+  ```
+
+  This writes `id_ecdsa_sk_rk*` files for every SSH key on the Tomu.
+  Without a PIN on the key it fails with "invalid format".  A second
+  resident key for the same user name replaces the first one without
+  asking; give each its own name with `-O user=NAME`.
+* `-O verify-required` makes every use of the key ask for the PIN in
+  addition to the touch.  It needs a PIN on the key.
+
+Stored SSH keys and passkeys are listed with `fido2-token -L -r
+/dev/hidraw5` (the sites; SSH keys are under `ssh:`) and `fido2-token
+-L -k ssh: /dev/hidraw5`, and deleted with `fido2-token -D -i
+<credential id> /dev/hidraw5`.  A deleted key stops working.
+
+More on what the key does and does not do is in
+[firmware/README.md](firmware/README.md).
+
 ## License
 
 GNU General Public License, version 3 or (at your option) any later
