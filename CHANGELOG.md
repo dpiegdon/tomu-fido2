@@ -1,5 +1,22 @@
 # Changes
 
+## 1.0.1
+
+- Works with Firefox.  Firefox (159 and later, on Linux) gives up on a
+  key that sends nothing for 2 s, and the key exchange for the PIN alone
+  takes longer than that on this CPU.  The key now sends keepalives
+  about every 100 ms while it computes.
+- Signing in with Chromium works for accounts with several credentials.
+  Chromium first asks, with the PIN token and without touch, which of
+  them are on the key; the key answered "none" for credentials with
+  credProtect 3, which is what Chromium gives passkeys of sites that
+  require user verification.  Such a request now finds a credential it
+  names by ID.  It still verifies nobody: no UV flag, no account names,
+  no discovery.
+- getInfo reports maxCredentialCountInList (8) and
+  maxCredentialIdLength (64), so that a browser sends an account's
+  credential IDs in one request instead of asking about each.
+
 ## 1.0.0
 
 The first version of tomu-fido2, a fork of the U2F firmware for Tomu

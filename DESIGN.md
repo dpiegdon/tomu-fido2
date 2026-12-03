@@ -34,6 +34,13 @@ without a directory are in `src/`.
   except those with credProtect 3, which need user verification and are
   never accepted over U2F.
 * CTAPHID: PING, MSG, CBOR, INIT, WINK, CANCEL, KEEPALIVE.
+  Keepalives go out when a FIDO2 request is taken up, every 100 ms
+  while it waits for a touch, and about every 100 ms while it computes:
+  the elliptic curve code calls `ec_progress ()` every few steps of a
+  scalar multiplication (always the same steps, whatever the scalar).
+  One multiplication takes from half a second (public key, signature)
+  to more than two (key exchange), and Firefox gives up on a key that
+  is silent for 2 s.  U2F has no keepalives.
 
 ### Behaviour and limits
 
@@ -54,8 +61,14 @@ without a directory are in `src/`.
   never counts as user verification, even with a valid pinAuth (which a
   program could have copied from another request, see Security): it
   gets no UV flag and no names, and on a key with a PIN it finds no
-  discoverable credential; credProtect 3 credentials do not work with it.
-  An invalid pinAuth is still an error.
+  discoverable credential.  One thing a valid pinAuth does without a
+  touch: a credProtect 3 credential that the request names in its
+  allowList is found (and signs, with neither UP nor UV set).  Chromium
+  asks that way which of an account's credentials are on the key before
+  it sends the real request, and it gives credProtect 3 to passkeys of
+  sites that require user verification.  Whoever replays a pinAuth can
+  thus confirm that a credential whose ID they already know is on this
+  key, nothing more.  An invalid pinAuth is still an error.
 * OpenSSH and this rule: OpenSSH looks a resident key up that way before
   making one, and never finds its own keys (they have credProtect 2, and
   with the PIN given the lookup gets no UV).  A second `ssh-keygen -O
@@ -384,7 +397,9 @@ after flashing.
   is about 2100 bytes plus a 36-byte exception frame (from
   `-fcallgraph-info=su`: the thread function, ctap2_process,
   getAssertion and then, equally deep, either the ECDH of hmac-secret or
-  the ECDSA signature).  The enumeration state of
+  the ECDSA signature).  The keepalives sent from within a scalar
+  multiplication do not add to it: sending one needs about 200 bytes
+  below `compute_kP`, the arithmetic below it more.  The enumeration state of
   getNextAssertion and credential management is shared (40 bytes); it
   points at a slot in flash.  That area is
   overwritten after every request.  Request and response buffers are 1025 and
