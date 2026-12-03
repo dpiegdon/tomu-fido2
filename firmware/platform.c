@@ -126,8 +126,10 @@ platform_started (void)
 void
 platform_alive (void)
 {
+#ifndef NO_WATCHDOG
   if (!(WDOG->SYNCBUSY & WDOG_SYNCBUSY_CMD))
     WDOG->CMD = 1;
+#endif
 }
 
 /* Preform platform-specific actions */

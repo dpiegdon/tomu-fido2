@@ -35,8 +35,14 @@
 
 #define FW_VERSION_STR_(a, b, c) #a "." #b "." #c
 #define FW_VERSION_STR__(a, b, c) FW_VERSION_STR_ (a, b, c)
+#ifdef NO_WATCHDOG
+#define FW_VERSION_SUFFIX "-nowdog"
+#else
+#define FW_VERSION_SUFFIX ""
+#endif
 #define FW_VERSION_STRING \
-  FW_VERSION_STR__ (FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_BUILD)
+  FW_VERSION_STR__ (FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_BUILD) \
+  FW_VERSION_SUFFIX
 
 _Static_assert (FW_VERSION_MAJOR < 10 && FW_VERSION_MINOR < 10
                 && FW_VERSION_BUILD < 10, "one digit each");

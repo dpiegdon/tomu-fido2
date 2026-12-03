@@ -50,6 +50,9 @@ clock_init (void)
    * EM2RUN, EM3RUN and DEBUGRUN stay 0: it stops in deep sleep and while
    * a debugger halts the CPU.
    */
+#ifdef NO_WATCHDOG
+  WDOG->CTRL = 0;
+#else
   if (WDOG->CTRL & 1)                   /* EN */
     {
       while (WDOG->SYNCBUSY & 3)        /* CTRL, CMD */
@@ -59,6 +62,7 @@ clock_init (void)
         ;
     }
   WDOG->CTRL = (13 << 8) | 1;           /* PERSEL 13, ULFRCO, EN */
+#endif
 
   CMU->HFPERCLKEN0 = CMU_HFPERCLKEN0_GPIO;
   CMU->HFPERCLKDIV = 1 << 8;
