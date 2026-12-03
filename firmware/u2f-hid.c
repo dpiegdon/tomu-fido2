@@ -42,6 +42,7 @@
 #include "ctap2.h"
 #include "csn.h"
 #include "platform.h"
+#include "version.h"
 
 // Size of HID reports 
 
@@ -241,9 +242,9 @@ u2f_send_init (struct u2f_hid *u2f, uint32_t cid, uint32_t resp_cid,
           sizeof (u2f->frame.init.data) - INIT_NONCE_SIZE);
   resp->cid = resp_cid;
   resp->versionInterface = U2FHID_IF_VERSION;
-  resp->versionMajor = 2;
-  resp->versionMinor = 0;
-  resp->versionBuild = 0;
+  resp->versionMajor = FW_VERSION_MAJOR;
+  resp->versionMinor = FW_VERSION_MINOR;
+  resp->versionBuild = FW_VERSION_BUILD;
   resp->capFlags = CAPFLAG_WINK | CAPFLAG_CBOR;
 
   hid_send (u2f->hid, (uint8_t *) &u2f->frame, sizeof (u2f->frame));

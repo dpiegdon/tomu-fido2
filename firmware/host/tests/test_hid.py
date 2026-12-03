@@ -117,6 +117,7 @@ class Raw:
 def test_init_and_capabilities(sim):
     dev = sim.device()
     assert dev.version == 2
+    assert dev.device_version == (0, 1, 0)      # firmware/version.h
     assert dev.capabilities & CAPABILITY.CBOR
     assert dev.capabilities & CAPABILITY.WINK
     # U2F (CTAPHID_MSG) is implemented, so NMSG must be clear

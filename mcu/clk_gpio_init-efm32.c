@@ -34,17 +34,31 @@ clock_init (void)
   /*
    * The bootloader hands over with the watchdog running, period about
    * 65 ms (tomu-fido2: it used to be switched off here).  Keep it running
-   * and lengthen the period to 2^14 + 1 cycles of the ULFRCO, nominally
-   * 16 s; the firmware feeds it from its request loop (platform_alive in
-   * firmware/platform.c).  The counter is cleared first, as the reference
-   * manual asks for when PERSEL changes on a running watchdog.  It is
-   * never switched off: a disabled watchdog must not be written, and its
-   * SYNCBUSY flag may stay set (see toboot-strict, booster/README.md).
+   * and lengthen the period to 2^16 + 1 cycles of the ULFRCO, nominally
+   * 65 s; the firmware feeds it from its request loop (platform_alive in
+   * firmware/platform.c).
+   *
+   * The bootloader has cleared the counter just before it started us,
+   * and that write may still be on its way to the watchdog's clock
+   * domain: a register must not be written again before its SYNCBUSY
+   * flag is clear.  The waits below end, because the watchdog is running
+   * (and it would end them itself otherwise).  The counter is cleared
+   * before PERSEL changes, as the reference manual asks.  The watchdog
+   * is never switched off: a disabled one must not be written, and its
+   * SYNCBUSY flags may stay set (see toboot-strict, booster/README.md);
+   * if we find it disabled, we only enable it.
    * EM2RUN, EM3RUN and DEBUGRUN stay 0: it stops in deep sleep and while
    * a debugger halts the CPU.
    */
-  WDOG->CMD = 1;                        /* CLEAR */
-  WDOG->CTRL = (11 << 8) | 1;           /* PERSEL 11, ULFRCO, EN */
+  if (WDOG->CTRL & 1)                   /* EN */
+    {
+      while (WDOG->SYNCBUSY & 3)        /* CTRL, CMD */
+        ;
+      WDOG->CMD = 1;                    /* CLEAR */
+      while (WDOG->SYNCBUSY & 3)
+        ;
+    }
+  WDOG->CTRL = (13 << 8) | 1;           /* PERSEL 13, ULFRCO, EN */
 
   CMU->HFPERCLKEN0 = CMU_HFPERCLKEN0_GPIO;
   CMU->HFPERCLKDIV = 1 << 8;

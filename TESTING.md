@@ -86,7 +86,7 @@ erases this firmware and its storage.
 
 2. Unplug and plug in normally.  **Check:** `dmesg` shows a HID device
    `0483:cdab`, manufacturer `tomu-fido2`, product
-   `FIDO2/U2F key (Tomu)`.  The red LED flashes briefly.
+   `FIDO2/U2F key (Tomu) v0.1.0` (the firmware version).  The red LED flashes briefly.
 3. Run the guided test and follow its prompts:
 
    ```
@@ -106,11 +106,11 @@ erases this firmware and its storage.
 
    If the test stops early, it says in which state it left the key and
    which PIN is set.  Running it again cleans up.
-4. Watchdog: leave the key plugged in and untouched for two minutes,
+4. Watchdog: leave the key plugged in and untouched for four minutes,
    then look at `dmesg`.  **Check:** no new "USB disconnect" or "new
    full-speed USB device" lines since step 2 (apart from the three
-   replugs of `hwtest.py`).  A key that reconnects by itself every 10 to
-   25 s is being reset by its watchdog.
+   replugs of `hwtest.py`).  A key that reconnects by itself every 40 to
+   95 s is being reset by its watchdog.
 
 ## 3. With the applications you use (optional)
 

@@ -7,6 +7,7 @@ RAM, and boot_count cleared by platform_started.  Needs the ARM build
 (build/tomu-fido2.elf and .bin, "make" in firmware/) and arm-none-eabi
 binutils; skipped otherwise."""
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -85,5 +86,17 @@ def test_watchdog_is_kept_and_fed():
     alive = alive[:alive.index("\n\n")]
     stores = [l for l in alive.splitlines() if "\tstr" in l]
     assert len(stores) == 1 and "#4]" in stores[0], stores      # WDOG->CMD
-    # 0xb01: PERSEL 11, EN.
-    assert ".word\t0x00000b01" in out
+    # 0xd01: PERSEL 13, EN.
+    assert ".word\t0x00000d01" in out
+
+
+def test_product_string_carries_the_version():
+    ver = re.search(r"MAJOR (\d).*MINOR (\d).*BUILD (\d)",
+                    open(os.path.join(FW, "version.h")).read(),
+                    re.S).groups()
+    name = "FIDO2/U2F key (Tomu) v" + ".".join(ver)
+    image = open(BIN, "rb").read()
+    assert bytes([2 + 2 * len(name), 3]) + name.encode("utf-16-le") in image
+    # bcdDevice in the device descriptor, after idVendor and idProduct.
+    assert bytes([0x83, 0x04, 0xab, 0xcd, int(ver[1]) << 4, int(ver[0])]) \
+        in image

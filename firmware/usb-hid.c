@@ -40,6 +40,7 @@
 
 #include "usb-hid.h"
 #include "platform.h"
+#include "version.h"
 
 #define ENDP0_RXADDR        (0x040)
 #define ENDP0_TXADDR        (0x080)
@@ -103,7 +104,7 @@ static const uint8_t u2f_device_desc[18] = {
   0x40,                                /* bMaxPacketSize.                  */
   0x83, 0x04, /* idVendor  */
   0xab, 0xcd, /* idProduct */
-  0x00, 0x01, /* bcdDevice  */
+  FW_VERSION_MINOR << 4, FW_VERSION_MAJOR, /* bcdDevice: major.minor */
   1,                                /* iManufacturer.                   */
   2,                                /* iProduct.                        */
   3,                                /* iSerialNumber.                   */
@@ -180,17 +181,24 @@ static const uint8_t usb_string1[] = {
   'o', 0, '2', 0,
 };
 
-static const uint8_t usb_string2[] = {
-  20*2+2,                           /* bLength */
-  STRING_DESCRIPTOR,                /* bDescriptorType */
-  /* "FIDO2/U2F key (Tomu)" */
-  'F', 0, 'I', 0, 'D', 0, 'O', 0, '2', 0, '/', 0, 'U', 0, '2', 0,
-  'F', 0, ' ', 0, 'k', 0, 'e', 0, 'y', 0, ' ', 0, '(', 0, 'T', 0,
-  'o', 0, 'm', 0, 'u', 0, ')', 0,
+/* The product name with the firmware version, "FIDO2/U2F key (Tomu)
+   v0.1.0", as UTF-16 without the terminating zero. */
+#define PRODUCT u"FIDO2/U2F key (Tomu) v" FW_VERSION_STRING
+#define PRODUCT_CHARS (sizeof (PRODUCT) / 2 - 1)
+
+static const struct {
+  uint8_t bLength;
+  uint8_t bDescriptorType;
+  __CHAR16_TYPE__ s[PRODUCT_CHARS];
+} __attribute__ ((packed)) usb_string2 = {
+  2 + 2 * PRODUCT_CHARS,
+  STRING_DESCRIPTOR,
+  PRODUCT
 };
 
 _Static_assert (sizeof (usb_string1) == 10*2+2
-                && sizeof (usb_string2) == 20*2+2, "string bLength");
+                && sizeof (usb_string2) == 2 + 2 * PRODUCT_CHARS
+                && sizeof (usb_string2) < 256, "string bLength");
 
 /*
  * Serial Number string.
@@ -313,7 +321,7 @@ usb_get_descriptor (struct usb_dev *dev)
               size = sizeof (usb_string1);
               break;
             case 2:
-              str = usb_string2;
+              str = (const uint8_t *) &usb_string2;
               size = sizeof (usb_string2);
               break;
             case 3:
