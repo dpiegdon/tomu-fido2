@@ -352,9 +352,6 @@ flash_write (uintptr_t dst, const uint8_t *src, size_t len)
       memcpy (&old, host_flash + off + i, 4);
       memcpy (&data, src + i, 4);
       budget ();
-      if ((off + i) % HOST_PAGE == 0x94 && data != 0 && data != 0xffffffff)
-        DIE ("%08x written at offset 0x94 of a page (offset %#zx), where "
-             "Toboot looks for a header", data, off + i);
       if ((old & data) != data)
         DIE ("write %08x over %08x at offset %#zx needs 0->1 bit change",
              data, old, off + i);

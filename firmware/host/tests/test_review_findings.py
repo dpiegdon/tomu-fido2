@@ -196,7 +196,6 @@ def test_S3_early_cut_erase_never_alters(tmp_path, mode):
                     n = rk_fields(s)["nonce"]
                     assert n == new or recs.get(n) == s, \
                         "altered or resurrected credential (cut %d)" % cut
-                    assert s[0x94:0x98] == bytes(4)
             assert set(recs) <= {n for _, _, _, n in d.rk_valid()}
         finally:
             d.stop()
@@ -280,7 +279,7 @@ def test_S6_boot_on_worn_flash_terminates(tmp_path, worn):
 
 
 # ---------------------------------------------------------------------------
-# Final review: F4 (level bits 0) and the guard word, on damaged flash
+# Final review: F4 (level bits 0), on damaged flash
 
 def test_F4_level_zero_is_no_credential(dev):
     """Clearing bits (all damage can do without an erase) must not turn a
@@ -298,40 +297,3 @@ def test_F4_level_zero_is_no_credential(dev):
     _, tok = get_token(dev, PIN)
     st, r = dev.cbor(CM, cm_params(CM_META, token=tok))
     assert r[1] == 0
-
-
-@pytest.mark.parametrize("guard", [0x00000001, 0x907070B2, 0xFFFFFFFF])
-def test_guard_word_must_be_zero(tmp_path, guard):
-    """A slot whose guard word (offset 0x94 of the page) is not zero is no
-    credential: not counted, not listed, and never copied by a collection
-    (so no such word is ever written).  Only damaged flash can make one:
-    since markers are cleared before a page is erased, an interrupted erase
-    can not; this check stays as defence in depth."""
-    path = str(tmp_path / "f.bin")
-    d = Direct(rk_pages=2, flash=path)
-    try:
-        assert d.rk_store(h("rp"), b"ok", rand(32)) == 0
-        assert d.rk_store(h("rp"), b"bad", rand(32)) == 0
-        bad = next(i for i, _, u, _ in d.rk_valid() if u == b"bad")
-    finally:
-        d.stop()
-    img = bytearray(open(path, "rb").read())
-    off = 3 * 1024 + bad * 256
-    img[off + 0x94:off + 0x98] = guard.to_bytes(4, "little")
-    open(path, "wb").write(bytes(img))
-    d = Direct(rk_pages=2, flash=path)
-    try:
-        assert d.cbor(GA, ga_params(rp="x"))[0] == NO_CREDENTIALS
-        assert set_pin(d, PIN) == OK
-        _, tok = get_token(d, PIN)
-        st, r = d.cbor(CM, cm_params(CM_META, token=tok))
-        assert r[1] == 1                         # only "ok" counts
-        # collections (a store, a boot) never carry the word elsewhere
-        assert d.rk_store(h("rp"), b"new", rand(32)) == 0
-        d.reboot()
-        assert sorted(u for _, _, u, _ in d.rk_valid()) == [b"new", b"ok"]
-        for i, m, s in d.rk_slots():
-            if m == RK_VALID:
-                assert s[0x94:0x98] == bytes(4)
-    finally:
-        d.stop()

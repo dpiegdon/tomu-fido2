@@ -1,8 +1,14 @@
 # tomu-fido2 firmware
 
 FIDO2 (CTAP 2.0) and U2F (CTAP1) security key firmware for the
-[Tomu](https://tomu.im/) (EFM32HG309, 64 KiB flash, 8 KiB RAM), running
-under the Toboot bootloader.  Touch the pads to confirm user presence.
+[Tomu](https://tomu.im/) (EFM32HG309, 64 KiB flash, 8 KiB RAM).  Touch the pads to confirm user
+presence.
+
+**It needs the bootloader toboot-strict.2 or later** (see
+[Bootloader](#bootloader)): the firmware is linked for its flash layout
+and carries its header, and relies on it to erase the secrets before
+any firmware download.  Install the bootloader first, then the
+firmware.
 
 This directory started as the U2F firmware for Tomu by Sergei
 Glushchenko; see the [README](../README.md) one level up for the origin
@@ -20,9 +26,9 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   not tried.  Changing the PIN needs the old one, no touch.
 * Extensions hmac-secret and credProtect (CTAP 2.1, levels 1 to 3).
 * Resident (discoverable) credentials: 4 per flash page, of which one
-  page's worth is kept free so that space is always reclaimable, i.e. 28
-  with the default `RK_PAGES=8` (`4 × (RK_PAGES − 1)`; `RK_PAGES` must be
-  2 or more).  A full store refuses new ones, also the re-registration of
+  page's worth is kept free so that space is always reclaimable, i.e. 32
+  with the default `RK_PAGES=9` (`4 × (RK_PAGES − 1)`; `RK_PAGES` can be
+  2 to 16).  A full store refuses new ones, also the re-registration of
   an existing account: delete one first.
 * Credential management: list relying parties and passkeys, delete a
   passkey (`fido2-token -L`, `-L -r`, `-L -k`, `-D -i`, python-fido2's
@@ -79,7 +85,7 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
   display name are returned only after PIN verification.
-* Stored user name is truncated to 44 bytes, displayName to 40 bytes,
+* Stored user name is truncated to 48 bytes, displayName to 40 bytes,
   never inside a character; user ID up to 64 bytes.  Names that are not
   valid UTF-8 or contain control characters (C0, DEL) are not stored.  A
   resident credential whose RP ID is not valid UTF-8 or contains control
@@ -128,6 +134,43 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   program with access to the key can use any channel and sees all
   responses.
 
+## Bootloader
+
+**This firmware requires toboot-strict.2 or later**, the fork of the
+Tomu's Toboot bootloader maintained alongside it (see the
+[top-level README](../README.md#the-bootloader)).  Its interface is
+specified in the toboot-strict repository's `API.md`.  In bootloader
+mode it shows up as `toboot-strict (N) <version>` (USB ID 1209:70b1, as
+before).  toboot-strict.2 keeps itself in flash pages 0 to 7.  It
+installs one program at a time: either a program like this firmware,
+linked at page 8 (0x2000) with a header carrying the toboot-strict magic
+number 0x57c7b002 and start page 8 (`platform.c`), or an ordinary Tomu
+application linked at page 16.  Every download, of either kind, first
+erases pages 8 to 63, so the device key, the PIN and every credential
+are gone before a byte of new firmware is written, whatever the
+download contains; a program is started only after its download has
+completed.  The erase masks of the header are ignored and left zero
+here.
+
+Upstream Toboot (`Tomu Bootloader (N) v2.0-rc7`) and toboot-strict.1
+(`Tomu Bootloader (N) v2.0-rc7+toboot-strict.1`) **are not supported**.
+They do not know the toboot-strict magic, take the image for a legacy
+program and write it to the wrong place, from page 16 (0x4000) on.
+The image is 56 pages long (pages 8 to 63, storage included), so the
+download does not end silently: after pages 16 to 63 are written,
+block 48 lies past the end of the flash and `dfu-util` stops with an
+error (errADDRESS).  After a replug the key is in the bootloader again.
+After a reset that is not a power-on, the bootloader jumps to the reset
+entry of what it wrote, an address in page 8 where the firmware is not.
+The firmware is therefore never started there: the key faults, and
+after three failed boots the bootloader stays in DFU mode.  (This holds
+because the reset entry and every other vector of the image's first
+table are 0 or below 0x4000, which the linker script checks.  It is
+read from the bootloaders' source, not tried on a key.)  Update the bootloader first, then install the firmware; see
+[TESTING.md](../TESTING.md) for the order and what the key does in
+between.  The firmware itself does not check which bootloader it runs
+under: under any other bootloader it never gets to run.
+
 ## Security
 
 What the key protects against, and what it does not.  Read this before
@@ -137,19 +180,16 @@ you rely on it.
   Their protection is the debug lock (set on first boot, effective from
   the next power-up) and the bootloader.  Fault injection and other
   laboratory attacks were not considered.
-* **Toboot does not protect the keys by itself.**  The firmware asks
-  Toboot to erase the storage pages before new firmware is written, but
-  released Toboot versions (up to v2.0-rc7 at least) only do that for a
-  download which starts at block 0.  A download starting at any other
-  block writes that flash page directly: somebody with a few minutes of
-  physical access can short the pads to enter Toboot and then clear the
-  PIN, or plant code which reads the device key.  Use
-  **toboot-strict**, the fork of Toboot maintained alongside this
-  firmware, which closes that hole.  Stock Toboot can also be misled by
-  data that merely looks like a firmware header; this firmware never
-  stores host data where Toboot would look, and toboot-strict no longer
-  lets such a header reduce what is erased.  With stock Toboot, treat physical
-  access to the key as access to its secrets.
+* **The bootloader is part of the protection.**  Anybody who can plug
+  the key in can enter the bootloader (short the pads) and download
+  firmware.  toboot-strict.2 erases the whole application area, storage
+  included, before it writes anything, and it looks only at the first
+  word of page 8 and at the vectors and header of the installed
+  program, so nothing the firmware stores (host data in the credential
+  pages included) can be taken for a program.  Older bootloaders
+  do not give that protection (upstream Toboot can be made to skip the
+  erase), which is one reason they are not supported; see
+  [Bootloader](#bootloader).
 * **Nothing survives a firmware update, on purpose.**  Flashing erases
   the device key and every stored credential.  Credentials are random,
   not derived from anything that could be backed up, so a reflashed key
@@ -251,15 +291,17 @@ Options:
 
 ### Flashing
 
-With Toboot installed:
+With toboot-strict.2 or later installed (see [Bootloader](#bootloader)),
+in the bootloader (short the two outer pads while plugging the key in;
+the LEDs alternate red and green, `dmesg` shows `toboot-strict (N) ...`):
 
 ``` sh
 dfu-util -v -d 1209:70b1 -D build/tomu-fido2.bin
 ```
 
 **Warning:** flashing erases all of the key's storage: the device key,
-the signature counter, the PIN and the resident credentials (Toboot does
-this when the download starts, on behalf of the installed firmware).
+the signature counter, the PIN and the resident credentials (the
+bootloader does this when the download starts).
 Every credential made with the key stops working, unless you injected
 the device key (see below).  This also applies when you flash this
 firmware over the old U2F-only firmware: its existing U2F registrations
@@ -344,19 +386,23 @@ after flashing.
   made by earlier versions, which were erased by the update anyway, used
   the first line.)
 
-* Flash: Toboot occupies the first 16 KiB.  Storage is at the top of the
-  flash: 1 page device key, 2 pages state log (counter, PIN hash,
-  retries), `RK_PAGES` pages of resident credentials, 1 KiB each.  Toboot's
-  `erase_mask_hi` (`platform.c`) covers exactly these pages.  Toboot
-  takes anything at offset 0x94 of a flash page that carries its magic
-  number and checksum for a firmware header, and lets it decide what is
-  erased.  The storage layout therefore keeps everything that comes from
-  the host (user IDs, names, the PIN hash) away from that offset; see
-  `TOBOOT_HEADER_OFFSET` in `store.h`.  A resident credential slot (256
-  bytes, `struct rk`): marker, RP ID hash, nonce, the lengths of user ID,
-  name, display name and RP ID (the RP ID length shares its byte with
-  the 2-bit credProtect level), RP ID (32), name (44), the always-zero
-  guard word at 0x94, user ID (64), display name (40).  A slot whose
+* Flash (1 KiB pages): the bootloader occupies pages 0 to 7.  The
+  firmware starts at page 8 (0x2000) with its header at offset 0x94
+  (`platform.c`); the code is followed by free space, and
+  storage takes the top of the flash: 1 page device key, 2 pages state
+  log (counter, PIN hash, retries), `RK_PAGES` pages of resident
+  credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
+  and about 7.3 KiB are free for code.  The header's erase masks are
+  zero: toboot-strict.2 ignores them (it erases pages 8 to 63 anyway).
+  The image (`build/tomu-fido2.bin`, 56 KiB) runs to the end of the
+  flash and contains the storage pages as 0xFF, so that `inject_key.py`
+  can put a device key and counter into them; toboot-strict.2 does not
+  program all-ones words, so those pages stay erased and cost no
+  programming time.  A
+  resident credential slot (256 bytes, `struct rk`): marker, RP ID hash,
+  nonce, the lengths of user ID, name, display name and RP ID (the RP ID
+  length shares its byte with the 2-bit credProtect level), RP ID (32),
+  name (48), user ID (64), display name (40).  A slot whose
   lengths are out of range (damaged flash) counts as dead everywhere.
   **This format changed with credential management** (the slot held the
   full 64-byte credential ID and no RP ID before); flashing erases the
@@ -382,7 +428,7 @@ after flashing.
   record worn flash will not let go of is undone (the new record is
   removed and makeCredential fails), so a replaced credential never
   stays usable.  A slot whose level bits read 0 (the firmware writes 1
-  to 3) or whose guard word is not zero is dead.  One page's worth of
+  to 3) is dead.  One page's worth of
   slots is kept free so that this always works: with fewer credentials than the capacity a
   new one can always be stored, whatever was stored, deleted or
   interrupted before (three free slots would do without power losses,
@@ -398,7 +444,13 @@ after flashing.
   records are read back after writing.  If one does not take (worn out
   flash), the key falls back to what flash holds and refuses the
   operation: no PIN attempt and no signature without a stored record.
-* RAM: the CTAPHID thread has a 2560-byte stack; its computed worst case
+* RAM: the first 8 bytes belong to the bootloader's boot token
+  (`struct toboot_runtime`); the linker script starts the firmware's RAM
+  after it.  Once the storage is initialised, the firmware clears the
+  token's `boot_count` (`platform_started`): the bootloader counts
+  starts that were not followed by that, and after three in a row
+  (resets other than power-on, e.g. brown-outs) it stays in DFU mode.
+  The CTAPHID thread has a 2560-byte stack; its computed worst case
   is about 2100 bytes plus a 36-byte exception frame (from
   `-fcallgraph-info=su`: the thread function, ctap2_process,
   getAssertion and then, equally deep, either the ECDH of hmac-secret or

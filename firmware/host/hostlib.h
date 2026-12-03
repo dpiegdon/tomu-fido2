@@ -39,7 +39,7 @@ extern unsigned long host_n_writes, host_n_erases;
 extern unsigned long host_erases_per_page[64];
 /* Worn out flash: 1 programming silently has no effect; 2 neither has
    erasing; 3 programming takes only in the first 152 bytes of each
-   256-byte record (marker, lengths, names, guard), not in the user ID
+   256-byte record (marker, hashes, lengths, names), not in the user ID
    and display name. */
 extern int host_flash_worn;
 /* With HOST_WORN_PAGE >= 0 only that page (number in the storage) is

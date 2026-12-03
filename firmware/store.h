@@ -74,20 +74,9 @@ int ctr_next (void);
  * again when it is needed (see cred_derive).
  */
 #define RK_UID_MAX      64
-#define RK_NAME_MAX     44
+#define RK_NAME_MAX     48
 #define RK_DISP_MAX     40
 #define RK_RP_ID_MAX    32      /* RP IDs are truncated as CTAP 2.1 says */
-
-/*
- * Toboot looks for a firmware header at offset 0x94 of every flash page,
- * recognises it by a magic number and an unkeyed checksum, and lets it
- * decide which pages are erased before new firmware is written.  Data
- * that comes from the host must therefore never be stored there, or a
- * relying party could plant a "header" that switches the erase off.
- * Only the first slot of a page covers that offset; the layout puts a
- * word there which is always zero.
- */
-#define TOBOOT_HEADER_OFFSET 0x94
 
 struct rk
 {
@@ -103,13 +92,10 @@ struct rk
   uint8_t cred_protect : 2;
   uint8_t rp_id[RK_RP_ID_MAX];  /* for credential management only */
   uint8_t name[RK_NAME_MAX];
-  uint32_t guard;               /* always 0, see TOBOOT_HEADER_OFFSET */
   uint8_t uid[RK_UID_MAX];
   uint8_t disp[RK_DISP_MAX];
 };
 
-_Static_assert (offsetof (struct rk, guard) == TOBOOT_HEADER_OFFSET,
-                "guard word is not where Toboot looks for a header");
 _Static_assert (sizeof (struct rk) == 256, "struct rk size");
 _Static_assert (RK_RP_ID_MAX < 64, "rp_id_len has 6 bits");
 

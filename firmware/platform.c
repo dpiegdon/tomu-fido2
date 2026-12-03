@@ -6,7 +6,8 @@
  * Author: Sergei Glushchenko <gl.sergei@gmail.com>
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
- * erase mask for the new storage layout, debug lock write.
+ * header for toboot-strict.2 (own magic number, start page 8, no erase
+ * mask), debug lock write, boot_count clear.
  *
  * This file is a part of U2F firmware
  * Bootloader-spcific parts were copied ftom toboot.
@@ -37,41 +38,40 @@
 #include "board.h"
 #include "sys.h"
 #include "toboot.h"
+#include "platform.h"
 
 #include <mcu/efm32.h>
 
 /*
- * Pages Toboot erases when a firmware download starts: all persistent
- * storage (device key, state log, resident credentials, see tomu-fido2.ld), so
- * that no secret survives a firmware update.  Toboot up to v2.0-rc7 only
- * does this for a download starting at block 0 (see README, Security).  The storage occupies the
- * last 3 + RK_PAGES of the 64 one-KiB flash pages; bit n of
- * erase_mask_hi stands for page 32 + n.
+ * The application header, at offset 0x94 of the first page (tomu-fido2.ld):
+ * the structure of a Toboot V2 header, with the magic number of
+ * toboot-strict.2 instead of Toboot's TOBOOT_V2_MAGIC: a "page-8 program"
+ * in toboot-strict's API.md, which requires this magic number together
+ * with start = 8.  toboot-strict.2 erases the whole application area
+ * (pages 8-63, so all persistent storage too) before every download.
+ * Upstream Toboot and toboot-strict.1 do not recognise the header, write
+ * the image at page 16 and never start it (see the reset-entry assertion
+ * in tomu-fido2.ld, and README, "Bootloader").
+ *
+ * The erase masks are left zero: toboot-strict.2 ignores them, and no
+ * bootloader that reads them accepts this header, so filled-in masks
+ * would only suggest a protection they do not give.  reserved_gen is
+ * ignored and reserved_hash filled in by the bootloader.
  */
-#ifndef RK_PAGES
-#error RK_PAGES must be defined (see Makefile)
-#endif
-#define FLASH_PAGES     64
-#define STORAGE_PAGES   (3 + RK_PAGES)
-#define STORAGE_FIRST   (FLASH_PAGES - STORAGE_PAGES)
-
-_Static_assert (STORAGE_PAGES <= 32 && STORAGE_FIRST >= 32,
-                "storage must lie within the pages covered by erase_mask_hi");
-_Static_assert (STORAGE_FIRST > 16, "storage overlaps the application start");
-
-#define ERASE_MASK_HI   (0xffffffffu << (STORAGE_FIRST - 32))
+#define TOBOOT_STRICT2_MAGIC    0x57c7b002  /* toboot-strict.2 and later */
+#define APP_START               8           /* first page of the app area */
 
 static struct toboot_configuration
 __attribute__ ((used, section(".toboot.config")))
 toboot_config = {
   .align = 0,
-  .magic = TOBOOT_V2_MAGIC,
+  .magic = TOBOOT_STRICT2_MAGIC,
   .reserved_gen = 0,
-  .start = 16,
+  .start = APP_START,
   .config = TOBOOT_CONFIG_FLAG_AUTORUN,
   .lock_entry = 0,
-  .erase_mask_lo = 0x00000000,
-  .erase_mask_hi = ERASE_MASK_HI,
+  .erase_mask_lo = 0,
+  .erase_mask_hi = 0,
   .reserved_hash = 0
 };
 
@@ -95,6 +95,21 @@ debug_lock_maybe (void)
     }
 }
 #endif
+
+/*
+ * The boot token at the start of RAM (toboot-strict API.md, section 6;
+ * reserved in tomu-fido2.ld).  The bootloader counts the starts that were
+ * not followed by the program clearing boot_count, and after three in a
+ * row (power-on resets excepted) stays in DFU mode.  Only boot_count is
+ * written; magic is the bootloader's.
+ */
+extern struct toboot_runtime __toboot_runtime__;
+
+void
+platform_started (void)
+{
+  ((volatile struct toboot_runtime *) &__toboot_runtime__)->boot_count = 0;
+}
 
 /* Preform platform-specific actions */
 void

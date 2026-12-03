@@ -199,6 +199,18 @@ hid_send (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len)
   return len;
 }
 
+/* platform.c: on the key, clears the bootloader's boot_count.  It must be
+   called exactly once, after the storage is initialised and before the
+   first request is read. */
+static int started;
+
+void
+platform_started (void)
+{
+  if (started++)
+    die ("platform_started called twice");
+}
+
 int
 hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
           uint32_t timeout)
@@ -208,6 +220,8 @@ hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
   int r = -1;
 
   (void)usb_hid;
+  if (started != 1)
+    die ("hid_recv before platform_started");
   pthread_mutex_lock (&mtx);
   clock_gettime (CLOCK_REALTIME, &ts);
   ns = (uint64_t)timeout * 1000 / time_scale;

@@ -7,6 +7,10 @@ Guided feature test for the tomu-fido2 firmware on a real key.
 
     python3 hwtest.py
 
+The key must run this firmware under the bootloader toboot-strict.2 or
+later: update the bootloader first, then flash build/tomu-fido2.bin
+(see ../TESTING.md for the order of steps and README.md, "Bootloader").
+
 Needs python-fido2 (1.2 or 2.x) and cryptography, and access to the
 key's hidraw device (see the udev rule in README.md).  The script tells
 you when to touch the key and when to unplug and replug it, checks every
@@ -144,7 +148,7 @@ class SimEnv:
         here = os.path.dirname(os.path.abspath(__file__))
         sys.path.insert(0, os.path.join(here, "host", "tests"))
         from hidlink import HidSim
-        self.sim = HidSim(tempfile.mkdtemp(), rk_pages=8)
+        self.sim = HidSim(tempfile.mkdtemp(), rk_pages=9)
         self.sim.start()
         self.sim.touch_always()
 

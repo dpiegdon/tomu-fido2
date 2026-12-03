@@ -5,7 +5,7 @@
  * Author: Sergei Glushchenko <gl.sergei@gmail.com>
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
- * CTAPHID_CBOR, keepalive, cancel, separate buffers.
+ * CTAPHID_CBOR, keepalive, cancel, separate buffers, boot_count clear.
  *
  * This file is a part of U2F firmware for STM32
  *
@@ -41,6 +41,7 @@
 #include "store.h"
 #include "ctap2.h"
 #include "csn.h"
+#include "platform.h"
 
 // Size of HID reports 
 
@@ -514,6 +515,9 @@ u2f_hid_main (void *arg)
 
   store_init ();
   ctap2_init ();
+  /* Storage checked and recovered, the protocol ready: the firmware is up,
+     so a later reset is not a failed boot (see platform.c). */
+  platform_started ();
 
   while (1)
     {

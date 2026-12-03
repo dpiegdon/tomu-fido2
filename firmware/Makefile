@@ -9,12 +9,12 @@ CSRC = u2f.c usb-hid.c u2f-hid.c u2f-apdu.c \
 	call-ec_p256r1.c modp256r1.c mod.c hmac.c csn.c platform.c \
 	ctap2.c cbor.c aes.c store.c
 
-# Flash pages (1 KiB, 4 slots each, one page's worth kept free; 2 or more)
-# for resident credentials.
+# Flash pages (1 KiB, 4 slots each, one page's worth kept free; 2 to 16)
+# for resident credentials.  The default, 9, stores 32 passkeys.
 # Storage is 3 + RK_PAGES pages at the top of the flash; it is used by
-# the linker script (via build/rk_pages.ld) and by platform.c (toboot
-# erase mask).  Override with "make RK_PAGES=n".
-RK_PAGES = 8
+# the linker script (via build/rk_pages.ld), which checks that the code
+# still fits.  Override with "make RK_PAGES=n".
+RK_PAGES = 9
 
 CHIP=efm32
 

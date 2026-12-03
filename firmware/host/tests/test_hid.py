@@ -789,7 +789,7 @@ def test_largest_responses_fit_hid_buffer(sim):
     resp = dev.call(CTAPHID.CBOR, bytes([GA]) + cbor.encode(q))
     assert resp[0] == OK, hex(resp[0])
     r = cbor.decode(resp[1:])
-    assert r[5] == 2 and len(r[4]["name"].encode()) <= 44
+    assert r[5] == 2 and len(r[4]["name"].encode()) <= 48
     assert len(AuthenticatorData(r[2]).extensions["hmac-secret"]) == 64
     print("largest GA response", len(resp))
     resp = dev.call(CTAPHID.CBOR, bytes([GNA]))

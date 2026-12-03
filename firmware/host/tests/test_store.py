@@ -202,33 +202,27 @@ def test_power_loss_set_pin_and_reset(tmp_path):
 # Resident key store at the store level
 
 def slot_bytes(rp, uid, nonce):
-    """struct rk as store.h lays it out (the guard word sits at 0x94)."""
+    """struct rk as store.h lays it out."""
     b = struct.pack("<I", RK_VALID) + rp + nonce
     b += bytes([len(uid), 4, 0, 2 | 1 << 6])   # uid, name, display, RP ID
                                                 # (+ credProtect 1)
     b += b"rp".ljust(32, b"\0")
-    b += b"name".ljust(44, b"\0")
-    b += b"\0" * 4                      # guard
+    b += b"name".ljust(48, b"\0")
     b += uid.ljust(64, b"\0") + b"\0" * 40
-    assert len(b) == 256 and b[0x94:0x98] == b"\0" * 4
+    assert len(b) == 256
     f = rk_fields(b)
     assert f["uid"] == uid and f["nonce"] == nonce and f["rp_id"] == b"rp"
     return b
 
 
 def test_slot_layout():
-    """The fields tile the 256-byte slot; only the always-zero guard word
-    covers the offset where Toboot looks for a header, every field that
-    holds host data (user, names, RP ID) stays clear of it."""
+    """The fields tile the 256-byte slot."""
     spans = sorted(RK_LAYOUT.values())
     end = 0
     for o, n in spans:
         assert o == end, "gap or overlap at %#x" % o
         end = o + n
     assert end == 256
-    for k, (o, n) in RK_LAYOUT.items():
-        covers = o <= 0x94 < o + n or o < 0x98 <= o + n
-        assert covers == (k == "guard"), k
 
 
 def check_slots(d, attempted):

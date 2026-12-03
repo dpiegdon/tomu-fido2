@@ -750,7 +750,7 @@ def test_names_text_checked(dev):
     long = "\u20ac" * 30                           # cut at a boundary
     make_rk(dev, "long.example", b"u", tok, name=long, display=long)
     (c,) = creds_of(dev, tok, "long.example")
-    assert c[6]["name"] == "\u20ac" * 14 and c[6]["displayName"] == "\u20ac" * 13
+    assert c[6]["name"] == "\u20ac" * 16 and c[6]["displayName"] == "\u20ac" * 13
 
 
 @pytest.mark.parametrize("rp,want", [
@@ -799,7 +799,7 @@ def test_repeated_top_level_key(dev):
 
 @pytest.mark.parametrize("pages", [2, 4])
 @pytest.mark.parametrize("field,value", [("uid_len", 65), ("uid_len", 255),
-                                         ("name_len", 45), ("disp_len", 255),
+                                         ("name_len", 49), ("disp_len", 255),
                                          ("rp_id_len", 33), ("rp_id_len", 63)])
 def test_corrupt_lengths_are_dead(tmp_path, pages, field, value):
     """A slot with a valid marker but a length out of range (damaged

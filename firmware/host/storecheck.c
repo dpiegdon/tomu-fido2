@@ -14,8 +14,8 @@
  * loss, the store must hold exactly the model's credentials, byte for
  * byte: nothing lost, nothing altered, nothing deleted or replaced back,
  * no duplicate after a completed operation, stores refused exactly at
- * the capacity, flash rules (hostlib.c) kept, no host data at offset
- * 0x94, and every operation must terminate.
+ * the capacity, flash rules (hostlib.c) kept, and every operation must
+ * terminate with a bounded number of erases.
  *
  * Usage: storecheck PAGES SEEDS LENGTH [CUTS [MODES [SEED0]]]
  *   CUTS 0  random power losses during random operations
@@ -116,9 +116,9 @@ fail (const char *fmt, ...)
         {
           unsigned i;
           for (i = 0; i < NSLOT; i++)
-            printf ("  slot %2u: marker %08x nonce %02x%02x guard %08x "
+            printf ("  slot %2u: marker %08x nonce %02x%02x "
                     "level %d%s\n", i, SLOT (i)->marker, SLOT (i)->nonce[0],
-                    SLOT (i)->nonce[1], SLOT (i)->guard,
+                    SLOT (i)->nonce[1],
                     SLOT (i)->cred_protect,
                     rk_find (i ? SLOT (i) - 1 : NULL, NULL) == SLOT (i)
                     ? " valid" : "");
@@ -307,25 +307,6 @@ model_index (const uint8_t *nonce)
   return -1;
 }
 
-static void
-check_guards (void)
-{
-  size_t off;
-  uint32_t w;
-  unsigned s;
-
-  /* (Bits an interrupted erase left in a dead slot do not matter;
-     hostlib.c checks that nothing but 0 is ever written there.) */
-  for (s = 0; s < NSLOT; s += 4)
-    {
-      off = 3 * HOST_PAGE + s * 256 + 0x94;
-      memcpy (&w, host_flash + off, 4);
-      if (w != 0 && w != 0xffffffff
-          && rk_find (s ? SLOT (s) - 1 : NULL, NULL) == SLOT (s))
-        fail ("valid credential with guard word %08x", w);
-    }
-}
-
 /* Compare the store with the model.  Entries in OPT may be missing (an
    interrupted operation); then the model follows the store. */
 static void
@@ -371,7 +352,6 @@ expected_rec (const struct op *o, uint8_t *rec)
   struct rk t = o->rk;
 
   t.marker = RK_VALID;
-  t.guard = 0;
   memcpy (rec, &t, 256);
 }
 
@@ -408,7 +388,6 @@ step (struct op *o, long cut, int mode)
       fail ("flash rule broken");
       violations = 0;
     }
-  check_guards ();
   observe (&O);
   snprintf (ctx, sizeof (ctx), "after %s%s",
             o->kind == OP_STORE ? "store" : o->kind == OP_DEL ? "delete"

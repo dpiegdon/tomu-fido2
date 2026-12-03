@@ -40,8 +40,8 @@ class DeviceCrash(Exception):
 # struct rk (store.h): offset, length
 RK_LAYOUT = dict(marker=(0, 4), rp_id_hash=(4, 32), nonce=(36, 32),
                  uid_len=(68, 1), name_len=(69, 1), disp_len=(70, 1),
-                 rp_id_len=(71, 1), rp_id=(72, 32), name=(104, 44),
-                 guard=(0x94, 4), uid=(152, 64), disp=(216, 40))
+                 rp_id_len=(71, 1), rp_id=(72, 32), name=(104, 48),
+                 uid=(152, 64), disp=(216, 40))
 
 
 def capacity(rk_pages):

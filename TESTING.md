@@ -16,7 +16,7 @@ if that update fails, the key needs an SWD probe to recover.
   `sudo`.
 * `dfu-util`.
 * Python 3 with `fido2` (1.2 or 2.x) and `cryptography` for `hwtest.py`,
-  and `pyusb` for the bootloader check
+  and `pyusb` for the optional bootloader check
   (`pip install fido2 cryptography pyusb`, or the distribution packages
   `python3-fido2 python3-cryptography python3-usb`).
 * Optional: `fido2-tools` (`fido2-token`), OpenSSH, a browser.
@@ -26,39 +26,63 @@ if that update fails, the key needs an SWD probe to recover.
 
 To enter the bootloader, short the two outer pads of the Tomu with
 tweezers while plugging it in.  The LEDs then alternate red and green and
-`dmesg` shows `Tomu Bootloader (...) <version>`.
+`dmesg` shows the bootloader's name and version: `toboot-strict (N)
+<version>` for toboot-strict.2 and later, `Tomu Bootloader (N) <version>`
+for older ones.
 
 ## 1. Bootloader
 
-Skip this part to test the firmware alone; it runs under upstream Toboot
-too, with the weakness described in the README's security section.
+The firmware requires toboot-strict.2 or later (see "Bootloader" in
+`firmware/README.md`); upstream Toboot and toboot-strict.1 never start
+it.  Always update the bootloader first and install the firmware
+second.
 
-1. Enter the bootloader.  Note the version `dmesg` shows.
-2. Install the updater, from the toboot-strict repository:
+1. Enter the bootloader and look at what `dmesg` shows.  If it is
+   `toboot-strict (N) <version>`, the bootloader is toboot-strict.2 or
+   later: go on with part 2.
+2. Otherwise (`Tomu Bootloader (N) v2.0-rc7` for upstream Toboot,
+   `Tomu Bootloader (N) v2.0-rc7+toboot-strict.1`), install
+   toboot-strict.2 with its updater, `release/toboot-strict-boosted.dfu`
+   from the toboot-strict repository, as described in that
+   repository's README ("Installing or updating toboot-strict.2").  The
+   same file works on upstream Toboot, on toboot-strict.1 and on
+   toboot-strict.2 itself.  **Do not unplug the key until its LEDs
+   blink again.**  The README also describes the optional check
+   `tests/check_dfu_erase.py`; do not use its `--erase-test` option
+   after part 2, it erases the firmware.
+3. **Check:** after replugging into the bootloader, `dmesg` shows
+   `toboot-strict (N) v2.0-rc7+toboot-strict.2` (or later).
 
-   ```
-   dfu-util -d 1209:70b1 -D release/toboot-strict-boosted.dfu
-   ```
+What the key does in between: installing the updater erases the old
+firmware and its storage (device key, PIN, credentials), and the
+updater removes itself once it has written the new bootloader.  Until
+part 2 is done no program is installed, so the key comes up in the
+bootloader every time it is plugged in, even without shorting the pads
+(LEDs alternate red and green, no HID device, `toboot-strict (5) ...`;
+the number is the reason the bootloader was entered, and a power-on with
+nothing to start shows 5).  That is expected.
 
-   `dfu-util` may end with an error when the key resets; that is expected.
-   **Do not unplug the key until its LEDs blink again.**
-3. Unplug, enter the bootloader again.  **Check:** `dmesg` shows
-   `Tomu Bootloader (N) v2.0-rc7+toboot-strict.1`.
-4. Still in the bootloader, freshly plugged in:
+Flashing this firmware under upstream Toboot or toboot-strict.1 does
+not give a working key: they write it to page 16 instead of page 8,
+`dfu-util` ends with an error (errADDRESS at block 48, after pages 16
+to 63 were written), and they never start it (expected: after a few
+resets the key is back in the bootloader; read from their source, not
+tried).  Update
+the bootloader and flash the firmware again.
 
-   ```
-   python3 tests/check_dfu_erase.py
-   ```
-
-   **Check:** it prints `OK: rejected ...; this is toboot-strict`.
+To go back to upstream Toboot, use upstream's own updater as described
+in "Going back to upstream Toboot" in the toboot-strict README; it
+erases this firmware and its storage.
 
 ## 2. Firmware
 
-1. In the bootloader:
+1. In the bootloader (toboot-strict.2 or later, see part 1):
 
    ```
    dfu-util -d 1209:70b1 -D firmware/build/tomu-fido2.bin
    ```
+
+   This erases pages 8 to 63 and writes the firmware from page 8.
 
 2. Unplug and plug in normally.  **Check:** `dmesg` shows a HID device
    `0483:cdab`, manufacturer `tomu-fido2`, product

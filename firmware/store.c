@@ -1,8 +1,9 @@
 /*
  * store.c - persistent storage and credential key derivation
  *
- * Flash layout (see tomu-fido2.ld), all at the top of the flash and all named
- * in the erase mask Toboot applies when a firmware download starts:
+ * Flash layout (see tomu-fido2.ld), all at the top of the flash.  The
+ * bootloader (toboot-strict.2) erases it with the rest of the application
+ * area when a firmware download starts:
  *
  *   1 page   device key
  *   2 pages  state log (signature counter, PIN hash, PIN retries)
@@ -172,12 +173,6 @@ state_save (void)
   st.seq++;
   st.check = ~st.seq;
 
-  /* The record which would cover TOBOOT_HEADER_OFFSET is never used:
-     the PIN hash would sit there (see store.h). */
-  if (((uintptr_t)p - STATE_BASE) % FLASH_PAGE_SIZE
-      == TOBOOT_HEADER_OFFSET / sizeof (st) * sizeof (st))
-    p++;
-
   if (st_pos == NULL || p == STATE_PAGE1 || p == STATE_PAGE1 + STATE_SLOTS
       || !is_erased ((uintptr_t)p, sizeof (st)))
     {
@@ -237,20 +232,18 @@ ctr_next (void)
 
 /*
  * A valid credential: complete (marker written last), with every length
- * in range, a credProtect level (the firmware always writes 1 to 3) and
- * the guard word zero.  A slot that fails the second test, which only
- * damaged flash can produce, is dead everywhere: responses never read
- * past it, garbage collection reclaims it and never copies a stray
- * guard word, and cleared level bits never make a hidden credential
- * discoverable.
+ * in range and a credProtect level (the firmware always writes 1 to 3).
+ * A slot that fails the second test, which only damaged flash can
+ * produce, is dead everywhere: responses never read past it, garbage
+ * collection reclaims it, and cleared level bits never make a hidden
+ * credential discoverable.
  */
 static int
 rk_ok (const struct rk *p)
 {
   return p->marker == RK_VALID && p->uid_len <= RK_UID_MAX
          && p->name_len <= RK_NAME_MAX && p->disp_len <= RK_DISP_MAX
-         && p->rp_id_len <= RK_RP_ID_MAX && p->cred_protect
-         && p->guard == 0;
+         && p->rp_id_len <= RK_RP_ID_MAX && p->cred_protect;
 }
 
 const struct rk *
@@ -505,7 +498,6 @@ rk_store (struct rk *rk)
     return -1;
 
   rk->marker = RK_VALID;
-  rk->guard = 0;
   /* A resident ID is only valid with its slot, so a record that did not
      take (worn out flash) must not be reported as made. */
   if (rk_write (slot, rk))
