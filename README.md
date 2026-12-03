@@ -11,6 +11,8 @@ It **requires the bootloader
 [toboot-strict](https://github.com/dpiegdon/tomu-strict), version 2 or
 later**; under stock Toboot it does not start.
 
+Repository: <https://github.com/dpiegdon/tomu-fido2>
+
 This is an independent hobby project, not certified by, endorsed by or
 affiliated with the FIDO Alliance, the Tomu project or the authors of the
 software it builds on.
