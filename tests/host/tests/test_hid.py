@@ -259,14 +259,62 @@ def test_keepalive_while_waiting(sim):
     check_mc(cbor.decode(resp[1:]), RP, p[1])
     kas = [s for c, s in sim.keepalives() if c == dev._channel_id]
     # one "processing" (1) when the request is taken up, then "user
-    # presence needed" (2) until the touch
-    assert len(kas) >= 6 and kas[0] == 1 and set(kas[1:]) == {2}
-    assert seen == [1, 2]
-    # ~100 ms per keepalive in real time
-    times = [t for t, f in sim.log if f[4] == KA_CMD]
+    # presence needed" (2) until the touch, then "processing" again
+    # while the public key and the signature are computed
+    n2 = kas.count(2)
+    assert n2 >= 5 and kas[0] == 1 and set(kas[1:1 + n2]) == {2}
+    assert len(kas) > 1 + n2 and set(kas[1 + n2:]) == {1}
+    assert seen == [1, 2, 1]
+    # ~100 ms per keepalive in real time while waiting for the touch
+    times = [t for t, f in sim.log if f[4] == KA_CMD][:1 + n2]
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert min(gaps) > 0.05 and max(gaps) < 0.5, gaps
     assert time.time() - t0 >= 0.4
+
+
+def test_keepalive_during_slow_operations(sim):
+    """The device is never silent for long while it computes: Firefox
+    gives up after 2 s of silence, and on the real CPU the key exchange
+    for the PIN alone (a multiplication of a point other than the
+    generator) takes longer than that.  The elliptic curve code reports
+    progress every few steps and the transport sends a keepalive each
+    time: 4 per multiplication of the generator (public key, signature),
+    22 per key exchange."""
+    dev = sim.device()
+    ctap = Ctap2(dev)
+
+    def processing(start):
+        return [s for c, s in sim.keepalives()[start:]
+                if c == dev._channel_id].count(1)
+
+    # getKeyAgreement: request taken up + one public key
+    k0 = len(sim.keepalives())
+    ClientPin(ctap, PP)._get_shared_secret()
+    assert processing(k0) == 1 + 4
+
+    # resident credential: public key and signature
+    k0 = len(sim.keepalives())
+    ctap.make_credential(rand(), CREDE_RP, CREDE_USER, [ES256],
+                         options={"rk": True})
+    assert processing(k0) == 1 + 4 + 4
+
+    # assertion with hmac-secret: getInfo, getKeyAgreement as above,
+    # then the key exchange and the signature
+    k0 = len(sim.keepalives())
+    crede_ga(dev, rand())
+    assert processing(k0) == 1 + (1 + 4) + (1 + 22 + 4)
+
+    # U2F has no keepalives
+    k0 = len(sim.keepalives())
+    for _ in range(50):                 # a U2F host polls
+        try:
+            Ctap1(dev).register(rand(), rand())
+            break
+        except ApduError:
+            time.sleep(0.05)
+    else:
+        assert False, "U2F registration never succeeded"
+    assert len(sim.keepalives()) == k0
 
 
 def test_cancel_via_fido2(sim):

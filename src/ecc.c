@@ -7,7 +7,8 @@
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
  * ECDSA nonce mixed with key and message, retry of rejected nonces,
- * coordinate range check in compute_kP.
+ * coordinate range check in compute_kP, ec_progress () in the scalar
+ * multiplications.
  *
  * This file is a part of Gnuk, a GnuPG USB Token implementation.
  *
@@ -144,6 +145,8 @@ FUNC(compute_kG) (ac *X, const bn256 *K)
   memset (Q->z, 0, sizeof (bn256)); /* infinity */
   for (i = 31; i >= 0; i--)
     {
+      if ((i & 7) == 7)
+	ec_progress ();
       FUNC(jpc_double) (Q, Q);
       FUNC(jpc_add_ac_signed) (Q, Q, &precomputed_2E_KG[index[i+32]&0x0f],
 			       index[i+32] >> 7);
@@ -315,6 +318,8 @@ FUNC(compute_kP) (ac *X, const bn256 *K, const ac *P)
   memset (Q->z, 0, sizeof (bn256)); /* infinity */
   for (i = 85; i >= 0; i--)
     {
+      if ((i & 3) == 1)
+	ec_progress ();
       FUNC(jpc_double) (Q, Q);
       FUNC(jpc_double) (Q, Q);
       FUNC(jpc_double) (Q, Q);

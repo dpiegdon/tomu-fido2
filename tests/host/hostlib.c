@@ -377,3 +377,10 @@ flash_write (uintptr_t dst, const uint8_t *src, size_t len)
   persist (off, len);
   return 0;
 }
+
+/* The elliptic curve code reports progress to the transport (u2f-hid.c,
+   which hidsim has); the other programs have none. */
+__attribute__ ((weak)) void
+ec_progress (void)
+{
+}

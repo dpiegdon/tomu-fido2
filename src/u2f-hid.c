@@ -444,6 +444,20 @@ ctap_wait_up (uint8_t alert)
   return err;
 }
 
+/*
+ * Called by the elliptic curve code every few steps of a scalar
+ * multiplication, about every 100 ms.  A FIDO2 request needs up to four
+ * of them, and the key exchange for the PIN alone takes more than 2 s:
+ * Firefox gives up on a device that sends nothing for that long.  U2F
+ * has no keepalives.
+ */
+void
+ec_progress (void)
+{
+  if (u2f_hid.cmd == CTAPHID_CBOR)
+    u2f_send_keepalive (&u2f_hid, KEEPALIVE_PROCESSING);
+}
+
 /* Process the complete message in u2f->msg and send the response. */
 /* Overwrite the stack area the request handlers used: it held private
    keys, shared secrets and the PIN.  The deepest handler path reaches
