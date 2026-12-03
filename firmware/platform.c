@@ -111,6 +111,25 @@ platform_started (void)
   ((volatile struct toboot_runtime *) &__toboot_runtime__)->boot_count = 0;
 }
 
+/*
+ * The watchdog (set up in mcu/clk_gpio_init-efm32.c, period nominally
+ * 16 s, with the tolerance of the ULFRCO roughly 9 to 23 s).  It is fed
+ * only from the thread that handles requests: before every wait for a
+ * frame, which is at least every 500 ms when idle and every 100 ms while
+ * waiting for a touch.  If that thread hangs or a single request takes
+ * longer than the period, the key resets; the storage is safe against
+ * that as it is against a power cut.  A clear still being synchronised is
+ * not written again.
+ */
+#define WDOG_SYNCBUSY_CMD 2
+
+void
+platform_alive (void)
+{
+  if (!(WDOG->SYNCBUSY & WDOG_SYNCBUSY_CMD))
+    WDOG->CMD = 1;
+}
+
 /* Preform platform-specific actions */
 void
 platform_init (void)

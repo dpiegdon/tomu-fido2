@@ -9,4 +9,9 @@ platform_init (void);
 void
 platform_started (void);
 
+/* Feed the watchdog.  To be called from the request loop only, at least
+   every few seconds, so that a firmware that hangs is reset. */
+void
+platform_alive (void);
+
 #endif /* __U2F_PLATFORM_H__ */

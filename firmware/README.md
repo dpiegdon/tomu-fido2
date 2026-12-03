@@ -130,6 +130,12 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   (never neither) until the account is registered again.
   Non-discoverable credentials are not stored and can not be revoked
   this way; only a reset (a new device key) ends them.
+* Watchdog: if the firmware stops handling requests for about 16 s (9
+  to 23 s, the clock is imprecise), the key resets itself and shows up
+  as newly plugged in; PIN retries used since power-up, pinTokens and
+  the 10 s window for a reset start afresh, as after unplugging; stored
+  data is kept.  Waiting for a touch, or for a program that does not
+  fetch an answer, does not count as a hang.
 * CTAPHID channels do not separate programs from each other: every
   program with access to the key can use any channel and sees all
   responses.
@@ -450,7 +456,17 @@ after flashing.
   token's `boot_count` (`platform_started`): the bootloader counts
   starts that were not followed by that, and after three in a row
   (resets other than power-on, e.g. brown-outs) it stays in DFU mode.
-  The CTAPHID thread has a 2560-byte stack; its computed worst case
+* Watchdog: the bootloader hands over with it running.  `clock_init`
+  (`mcu/clk_gpio_init-efm32.c`) lengthens its period to 2^14 + 1 cycles
+  of the ULFRCO (nominally 16 s) and never switches it off.
+  `platform_alive` feeds it, and only the CTAPHID thread calls that:
+  before every wait for a frame, i.e. every 500 ms when idle and every
+  100 ms while waiting for a touch, and every 500 ms while an answer
+  waits to be fetched by the host (`hid_send`).  A request must therefore finish
+  its computing within the period; the longest ones are two P-256
+  operations.  The simulator refuses a wait that was not preceded by a
+  feed.
+* The CTAPHID thread has a 2560-byte stack; its computed worst case
   is about 2100 bytes plus a 36-byte exception frame (from
   `-fcallgraph-info=su`: the thread function, ctap2_process,
   getAssertion and then, equally deep, either the ECDH of hmac-secret or

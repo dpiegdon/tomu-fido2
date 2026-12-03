@@ -39,6 +39,7 @@
 #include "usb_lld.h"
 
 #include "usb-hid.h"
+#include "platform.h"
 
 #define ENDP0_RXADDR        (0x040)
 #define ENDP0_TXADDR        (0x080)
@@ -663,9 +664,17 @@ hid_send (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len)
   memcpy (usb_hid->tx_buf, buf, len);
   eventflag_signal (&usb_hid->cmd_ev, EV_TX_NEED);
 
+  /*
+   * The host fetches the report when it likes, or never (a program that
+   * stopped reading).  That is not a hang of the firmware: keep the
+   * watchdog fed meanwhile, so that no program can reset the key, and
+   * with it the state that is meant to last until the key is unplugged,
+   * by not reading.
+   */
   do
     {
-      m = eventflag_wait (&usb_hid->fbk_ev);
+      platform_alive ();
+      m = eventflag_wait_timeout (&usb_hid->fbk_ev, 500000);
     }
   while (m != EV_TX_FINISHED);
 

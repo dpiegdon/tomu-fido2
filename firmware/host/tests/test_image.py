@@ -72,3 +72,18 @@ def test_platform_started_clears_only_boot_count():
     assert len(stores) == 1 and "strb" in stores[0] \
         and "#4]" in stores[0], stores            # byte at offset 4
     assert ".word\t0x20000000" in body
+
+
+def test_watchdog_is_kept_and_fed():
+    """clock_init sets the period and leaves EN set; platform_alive writes
+    the clear command.  Neither writes CTRL = 0."""
+    out = subprocess.run([OBJDUMP, "-d", ELF], capture_output=True,
+                         text=True, check=True).stdout
+    wdog = [l for l in out.splitlines() if ".word\t0x40088000" in l]
+    assert len(wdog) >= 2, wdog         # set-up and feeding
+    alive = out[out.index("<platform_alive>:"):]
+    alive = alive[:alive.index("\n\n")]
+    stores = [l for l in alive.splitlines() if "\tstr" in l]
+    assert len(stores) == 1 and "#4]" in stores[0], stores      # WDOG->CMD
+    # 0xb01: PERSEL 11, EN.
+    assert ".word\t0x00000b01" in out

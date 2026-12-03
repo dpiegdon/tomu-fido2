@@ -389,6 +389,7 @@ wait_up (void)
   for (polls = 0; polls < UP_TIMEOUT_POLLS; polls++)
     {
       blink_is_on = 1;
+      platform_alive ();
 
       if (user_presence_get ())
         {
@@ -521,6 +522,7 @@ u2f_hid_main (void *arg)
 
   while (1)
     {
+      platform_alive ();
       err = hid_recv (u2f->hid, (uint8_t *) &u2f->frame,
                       sizeof(u2f->frame), 500000);
 

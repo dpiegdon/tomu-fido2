@@ -31,8 +31,20 @@
 static void __attribute__((used))
 clock_init (void)
 {
-  /* disable watchdog timer (set by toboot) */
-  WDOG->CTRL = 0;
+  /*
+   * The bootloader hands over with the watchdog running, period about
+   * 65 ms (tomu-fido2: it used to be switched off here).  Keep it running
+   * and lengthen the period to 2^14 + 1 cycles of the ULFRCO, nominally
+   * 16 s; the firmware feeds it from its request loop (platform_alive in
+   * firmware/platform.c).  The counter is cleared first, as the reference
+   * manual asks for when PERSEL changes on a running watchdog.  It is
+   * never switched off: a disabled watchdog must not be written, and its
+   * SYNCBUSY flag may stay set (see toboot-strict, booster/README.md).
+   * EM2RUN, EM3RUN and DEBUGRUN stay 0: it stops in deep sleep and while
+   * a debugger halts the CPU.
+   */
+  WDOG->CMD = 1;                        /* CLEAR */
+  WDOG->CTRL = (11 << 8) | 1;           /* PERSEL 11, ULFRCO, EN */
 
   CMU->HFPERCLKEN0 = CMU_HFPERCLKEN0_GPIO;
   CMU->HFPERCLKDIV = 1 << 8;

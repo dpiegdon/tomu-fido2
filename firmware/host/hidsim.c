@@ -211,6 +211,16 @@ platform_started (void)
     die ("platform_started called twice");
 }
 
+/* platform.c: on the key, feeds the watchdog.  The firmware must do so
+   before every wait for a frame. */
+static int alive;
+
+void
+platform_alive (void)
+{
+  alive = 1;
+}
+
 int
 hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
           uint32_t timeout)
@@ -222,6 +232,9 @@ hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
   (void)usb_hid;
   if (started != 1)
     die ("hid_recv before platform_started");
+  if (!alive)
+    die ("hid_recv without platform_alive since the last one");
+  alive = 0;
   pthread_mutex_lock (&mtx);
   clock_gettime (CLOCK_REALTIME, &ts);
   ns = (uint64_t)timeout * 1000 / time_scale;
