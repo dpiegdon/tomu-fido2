@@ -86,8 +86,8 @@ def test_watchdog_is_kept_and_fed():
     alive = alive[:alive.index("\n\n")]
     stores = [l for l in alive.splitlines() if "\tstr" in l]
     assert len(stores) == 1 and "#4]" in stores[0], stores      # WDOG->CMD
-    # 0xd01: PERSEL 13, EN.
-    assert ".word\t0x00000d01" in out
+    # 0xb01: PERSEL 11, EN.
+    assert ".word\t0x00000b01" in out
 
 
 def test_product_string_carries_the_version():

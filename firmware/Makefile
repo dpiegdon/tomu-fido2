@@ -37,7 +37,7 @@ DEFS  = -DMAKE_ENTRY_PUBLIC -DUSE_SYS3 -DFREE_STANDING -DMHZ=21 \
 OPT   = -O3 -Os -fstack-usage
 LIBS  =
 
-# The watchdog resets a firmware that hangs for about a minute.
+# The watchdog resets a firmware that hangs for about 16 s.
 # "make WATCHDOG=0" (after "make clean") switches it off, as upstream
 # did; the product string then ends in "-nowdog".
 WATCHDOG = 1

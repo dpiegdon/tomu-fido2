@@ -34,8 +34,8 @@ clock_init (void)
   /*
    * The bootloader hands over with the watchdog running, period about
    * 65 ms (tomu-fido2: it used to be switched off here).  Keep it running
-   * and lengthen the period to 2^16 + 1 cycles of the ULFRCO, nominally
-   * 65 s; the firmware feeds it from its request loop (platform_alive in
+   * and lengthen the period to 2^14 + 1 cycles of the ULFRCO, nominally
+   * 16 s; the firmware feeds it from its request loop (platform_alive in
    * firmware/platform.c).
    *
    * The bootloader has cleared the counter just before it started us,
@@ -61,7 +61,7 @@ clock_init (void)
       while (WDOG->SYNCBUSY & 3)
         ;
     }
-  WDOG->CTRL = (13 << 8) | 1;           /* PERSEL 13, ULFRCO, EN */
+  WDOG->CTRL = (11 << 8) | 1;           /* PERSEL 11, ULFRCO, EN */
 #endif
 
   CMU->HFPERCLKEN0 = CMU_HFPERCLKEN0_GPIO;

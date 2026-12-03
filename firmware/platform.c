@@ -113,7 +113,7 @@ platform_started (void)
 
 /*
  * The watchdog (set up in mcu/clk_gpio_init-efm32.c, period nominally
- * 65 s, with the tolerance of the ULFRCO roughly 40 to 95 s).  It is fed
+ * 16 s, with the tolerance of the ULFRCO roughly 9 to 23 s).  It is fed
  * only from the thread that handles requests: before every wait for a
  * frame, which is at least every 500 ms when idle and every 100 ms while
  * waiting for a touch.  If that thread hangs or a single request takes

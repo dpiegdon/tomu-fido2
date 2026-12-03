@@ -106,11 +106,14 @@ erases this firmware and its storage.
 
    If the test stops early, it says in which state it left the key and
    which PIN is set.  Running it again cleans up.
-4. Watchdog: leave the key plugged in and untouched for four minutes,
+   If the key disconnects or resets itself in the middle, the test says
+   in which step, waits up to 20 s for it and goes on; if it does not
+   come back, the test stops and counts the remaining steps as not run.
+4. Watchdog: leave the key plugged in and untouched for two minutes,
    then look at `dmesg`.  **Check:** no new "USB disconnect" or "new
    full-speed USB device" lines since step 2 (apart from the three
-   replugs of `hwtest.py`).  A key that reconnects by itself every 40 to
-   95 s is being reset by its watchdog.
+   replugs of `hwtest.py`).  A key that reconnects by itself every 9 to
+   23 s is being reset by its watchdog.
 
 ## 3. With the applications you use (optional)
 

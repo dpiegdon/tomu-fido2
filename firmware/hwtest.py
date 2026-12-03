@@ -89,6 +89,13 @@ def prompt(msg):
 # ---------------------------------------------------------------------------
 # Environments: the real key, or the simulator
 
+class KeyGone(Exception):
+    """The key vanished and did not come back."""
+
+
+RECONNECT_WAIT = 20             # seconds to wait for a key that vanished
+
+
 class RealEnv:
     name = "real key"
 
@@ -104,6 +111,23 @@ class RealEnv:
                 "%d.\nPlug in the key to test (only that one) and check the "
                 "udev rule." % (VID, PID, len(devs)))
         return devs[0]
+
+    def reopen(self, timeout=RECONNECT_WAIT):
+        """The key again after it vanished without being asked to (it
+        reset itself, or was pulled): wait for it, or raise KeyGone."""
+        end = time.monotonic() + timeout
+        while True:
+            devs = self._find()
+            if len(devs) == 1:
+                time.sleep(0.5)         # let udev set the permissions
+                devs = self._find()
+                if len(devs) == 1:
+                    # It started anew: the reset window is open again.
+                    self.power_up = time.monotonic()
+                    return devs[0]
+            if time.monotonic() > end:
+                raise KeyGone("no key found for %d s" % timeout)
+            time.sleep(0.2)
 
     def pause(self):
         time.sleep(MANUAL_PAUSE)
@@ -155,6 +179,9 @@ class SimEnv:
     def open(self):
         return self.sim.device()
 
+    def reopen(self, timeout=None):
+        return self.sim.device()
+
     def pause(self):
         pass                            # --sim is not slowed down
 
@@ -184,16 +211,47 @@ class Key:
 
     def __init__(self, env):
         self.env = env
+        self.reconnects = 0
         self.connect()
 
-    def connect(self):
-        self.dev = self.env.open()
+    def connect(self, again=False):
+        self.dev = self.env.reopen() if again else self.env.open()
         self.ctap = Ctap2(self.dev)
         self.pin = ClientPin(self.ctap, PP)
 
+    def alive(self):
+        """Does the key still answer on the handle we hold?  An error
+        answer counts; a dead handle (OSError and the like) does not."""
+        try:
+            self.ctap.get_info()
+        except CtapError:
+            pass
+        except Exception:
+            return False
+        return True
+
+    def recover(self):
+        """Called when the key stopped answering.  Returns a note for the
+        report; raises KeyGone if the key does not come back."""
+        try:
+            self.dev.close()
+        except Exception:
+            pass
+        say("        the key does not answer any more: it disconnected or "
+            "reset itself.\n        Waiting up to %d s for it; plug it in "
+            "if it is out ..." % RECONNECT_WAIT)
+        self.connect(again=True)
+        self.reconnects += 1
+        say("        the key is back; going on.  Steps that rely on what "
+            "the key\n        forgets at power-up may fail.")
+
     def replug(self, why):
         self.env.replug(why)
-        self.connect()
+        try:
+            self.dev.close()
+        except Exception:
+            pass
+        self.connect(again=True)        # waits until the key can be opened
 
     def ka(self, what, led="green LED blinks"):
         """Keepalive callback: ask for a touch when the key waits for one.
@@ -672,14 +730,27 @@ def main():
     try:
         for n, (name, fn) in enumerate(STEPS, 1):
             say("\n[%2d/%d] %s" % (n, len(STEPS), name))
+            # A key that vanished since the last step fails this one for
+            # no reason of its own: get it back first.
+            if not k.alive():
+                k.recover()
             try:
                 fn(k, S)
                 results.append((name, None))
                 say("        PASS")
             except Exception as e:      # keep going: later steps may still tell
                 msg = "%s: %s" % (type(e).__name__, e)
+                if not k.alive():
+                    msg += "  [the key disconnected or reset itself " \
+                           "during this step]"
+                    say("        FAIL  %s" % msg)
+                    results.append((name, msg))
+                    k.recover()
+                    continue
                 results.append((name, msg))
                 say("        FAIL  %s" % msg)
+    except KeyGone as e:
+        say("\nSTOPPED: %s.  The remaining steps were not run." % e)
     except KeyboardInterrupt:
         say("\ninterrupted")
 
@@ -693,6 +764,10 @@ def main():
     say("%d of %d steps passed on the %s (%d not run)"
         % (len(results) - len(failed), len(STEPS), env.name,
            len(STEPS) - len(results)))
+    if k.reconnects:
+        say("The key disconnected or reset itself %d time(s) without being "
+            "asked to;\nsee the steps marked above and check dmesg."
+            % k.reconnects)
     if not args.sim:
         if S.get("wiped"):
             say("The key is left reset: no PIN, no credentials.")

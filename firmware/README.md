@@ -130,8 +130,8 @@ of all parts and [LICENSES.md](../LICENSES.md) for their licenses.
   (never neither) until the account is registered again.
   Non-discoverable credentials are not stored and can not be revoked
   this way; only a reset (a new device key) ends them.
-* Watchdog: if the firmware stops handling requests for about a minute
-  (40 to 95 s, the clock is imprecise), the key resets itself and shows up
+* Watchdog: if the firmware stops handling requests for about 16 s (9
+  to 23 s, the clock is imprecise), the key resets itself and shows up
   as newly plugged in; PIN retries used since power-up, pinTokens and
   the 10 s window for a reset start afresh, as after unplugging; stored
   data is kept.  Waiting for a touch, or for a program that does not
@@ -460,8 +460,8 @@ after flashing.
   starts that were not followed by that, and after three in a row
   (resets other than power-on, e.g. brown-outs) it stays in DFU mode.
 * Watchdog: the bootloader hands over with it running.  `clock_init`
-  (`mcu/clk_gpio_init-efm32.c`) lengthens its period to 2^16 + 1 cycles
-  of the ULFRCO (nominally 65 s) and never switches it off.
+  (`mcu/clk_gpio_init-efm32.c`) lengthens its period to 2^14 + 1 cycles
+  of the ULFRCO (nominally 16 s) and never switches it off.
   `platform_alive` feeds it, and only the CTAPHID thread calls that:
   before every wait for a frame, i.e. every 500 ms when idle and every
   100 ms while waiting for a touch, and every 500 ms while an answer
