@@ -36,7 +36,7 @@ def upcalls(d):
 def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
-    assert set(r.keys()) == {1, 2, 3, 4, 5, 6}
+    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8}
     assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE"]
     assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
@@ -44,6 +44,7 @@ def test_get_info(dev):
                     "credentialMgmtPreview": True}
     assert r[5] == 1024
     assert r[6] == [1]
+    assert r[7] == 8 and r[8] == 64
     # fido2 parses it in strict (canonical) mode
     info = Ctap2(DirectDevice(dev)).info
     assert info.options["clientPin"] is False

@@ -154,6 +154,17 @@ def test_up_false(dev):
     # by ID: level 1 and 2 sign, without the UV flag
     st, r = ga(dev, [c2], up=False, tok=tok)
     assert st == OK and r[2][32] == 0 and 4 in r and "name" not in r[4]
+    # by ID: level 3 is found with the PIN token only (Chromium probes
+    # an account's credentials that way before the real request), and
+    # signs without the UV flag and without names
+    dev.touch(TOUCH)
+    st, c3, _ = mk(dev, True, 3, user=b"three", tok=tok)
+    assert st == OK
+    dev.touch(TIMEOUT)
+    assert ga(dev, [c3], up=False)[0] == NO_CREDENTIALS
+    st, r = ga(dev, [c3], up=False, tok=tok)
+    assert st == OK and r[1]["id"] == c3 and r[2][32] == 0
+    assert "name" not in r[4]
     dev.touch(TOUCH)
 
 

@@ -111,7 +111,7 @@ static const uint8_t aaguid[16] = {
 
 /* authenticatorGetInfo response, split around the clientPin value. */
 static const char info_a[] =
-  "\xa6"
+  "\xa8"
   "\x01\x83\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
   "\x02\x82\x6b" "credProtect" "\x6b" "hmac-secret"
   "\x03\x50"
@@ -120,7 +120,11 @@ static const char info_a[] =
 static const char info_b[] =
   "\x75" "credentialMgmtPreview" "\xf5"
   "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
-  "\x06\x81\x01";               /* pinProtocols: [1] */
+  "\x06\x81\x01"                /* pinProtocols: [1] */
+  /* Without these two a client assumes it may send one credential ID per
+     request and asks about each of an account's credentials in turn. */
+  "\x07\x08"                    /* maxCredentialCountInList: 8 */
+  "\x08\x18\x40";               /* maxCredentialIdLength: CRED_ID_SIZE */
 
 /* PIN protocol state, regenerated on every power up. */
 static uint8_t ka_priv[KEY_SIZE];       /* key agreement key */
@@ -1259,7 +1263,7 @@ get_assertion (const struct req *r, struct cbw *w)
   const struct rk *rk = NULL;
   const uint8_t *id = NULL;
   uint8_t count = 0;
-  uint8_t flags, mode, err;
+  uint8_t flags, list_uv, mode, err;
 
   if (r->flags & F_UV)
     return CTAP2_ERR_UNSUPPORTED_OPTION;
@@ -1278,7 +1282,12 @@ get_assertion (const struct req *r, struct cbw *w)
     return err;
   /* A pinAuth is a MAC over the clientDataHash only and its token lives
      until the key is unplugged: anybody who saw one request could replay
-     it.  Without a touch it therefore verifies nobody. */
+     it.  Without a touch it therefore verifies nobody: no UV flag, no
+     names, no discovery.  It does let a credProtect 3 credential in the
+     allowList be found, though: Chromium asks that way, with the PIN
+     token and without touch, which of several credentials of an account
+     are on this key, before it sends the real request. */
+  list_uv = flags;
   if (!(r->flags & F_UP))
     flags = 0;
   /* Without UV, credentials with credProtect 2 or 3 stay hidden from
@@ -1287,7 +1296,7 @@ get_assertion (const struct req *r, struct cbw *w)
 
   if (r->flags & F_LIST)
     {
-      err = find_in_list (r, flags, &id, &rk);
+      err = find_in_list (r, list_uv, &id, &rk);
       if (err)
         return err;
     }

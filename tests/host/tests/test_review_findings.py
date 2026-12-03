@@ -56,9 +56,20 @@ def test_P2_replayed_pin_auth_without_touch(dev):
     pa = pin_auth(tok, cdh)
     dev.touch(TIMEOUT)
     w0 = dev.state()["upcalls"]
-    for allow in (None, [c3], [n3]):
+    # no discovery, no names, no UV flag
+    p = ga_params(rp="bank.example", cdh=cdh, up=False, pin_auth=pa)
+    assert dev.cbor(GA, p)[0] == NO_CREDENTIALS
+    # A credential whose ID the request names is found (Chromium asks
+    # that way which of an account's credentials are on the key), but
+    # the assertion says neither "present" nor "verified".
+    for allow in ([c3], [n3]):
         p = ga_params(rp="bank.example", cdh=cdh, up=False, pin_auth=pa,
                       allow=allow)
+        st, r = dev.cbor(GA, p)
+        assert st == OK and r[2][32] == 0, allow
+        assert 4 not in r or "name" not in r[4]
+        # ... and not at all without the pinAuth
+        del p[6], p[7]
         assert dev.cbor(GA, p)[0] == NO_CREDENTIALS, allow
     assert dev.state()["upcalls"] == w0
     dev.touch(TOUCH)

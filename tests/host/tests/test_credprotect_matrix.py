@@ -71,7 +71,8 @@ def test_matrix(dev, pinstate):
                 elif level == 9:
                     exp = NO_CREDENTIALS
                 else:
-                    exp = OK if allow_ok(level, uv) else NO_CREDENTIALS
+                    # by ID the PIN token is enough, also without a touch
+                    exp = OK if allow_ok(level, give) else NO_CREDENTIALS
                 if st != exp:
                     problems.append(("allow", up, hs, rk, level, hex(st),
                                      hex(exp)))
