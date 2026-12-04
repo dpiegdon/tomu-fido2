@@ -42,7 +42,7 @@ from fido2.ctap import CtapError
 from fido2.ctap1 import Ctap1, ApduError
 from fido2.ctap2 import Ctap2, ClientPin, CredentialManagement
 from fido2.ctap2.pin import PinProtocolV1
-from fido2.hid import CtapHidDevice
+from fido2.hid import CtapHidDevice, list_descriptors, open_connection
 from fido2.webauthn import AuthenticatorData
 
 VID, PID = 0x0483, 0xCDAB
@@ -104,9 +104,21 @@ RECONNECT_WAIT = 20             # seconds to wait for a key that vanished
 class RealEnv:
     name = "real key"
 
+    def _present(self):
+        """Is the key there?  Looks without opening it, so that a key on
+        its way in or out can not fail us."""
+        return [d for d in list_descriptors()
+                if d.vid == VID and d.pid == PID]
+
     def _find(self):
-        return [d for d in CtapHidDevice.list_devices()
-                if d.descriptor.vid == VID and d.descriptor.pid == PID]
+        """The keys which can be opened right now."""
+        devs = []
+        for d in self._present():
+            try:
+                devs.append(CtapHidDevice(d, open_connection(d)))
+            except Exception:
+                pass            # gone again, or not yet ready (udev)
+        return devs
 
     def open(self):
         devs = self._find()
@@ -118,18 +130,19 @@ class RealEnv:
         return devs[0]
 
     def reopen(self, timeout=RECONNECT_WAIT):
-        """The key again after it vanished without being asked to (it
-        reset itself, or was pulled): wait for it, or raise KeyGone."""
+        """The key again after it vanished (it reset itself, or was
+        pulled): wait until it can be opened, or raise KeyGone."""
         end = time.monotonic() + timeout
         while True:
-            devs = self._find()
-            if len(devs) == 1:
+            if len(self._present()) == 1:
                 time.sleep(0.5)         # let udev set the permissions
                 devs = self._find()
                 if len(devs) == 1:
                     # It started anew: the reset window is open again.
                     self.power_up = time.monotonic()
                     return devs[0]
+                for d in devs:
+                    d.close()
             if time.monotonic() > end:
                 raise KeyGone("no key found for %d s" % timeout)
             time.sleep(0.2)
@@ -140,10 +153,10 @@ class RealEnv:
     def replug(self, why):
         self.pause()
         prompt("UNPLUG the key now  (%s)" % why)
-        while self._find():
+        while self._present():
             time.sleep(0.2)
         prompt("PLUG it back in")
-        while not self._find():
+        while not self._present():
             time.sleep(0.2)
         self.power_up = time.monotonic()
         time.sleep(0.5)                 # let udev set the permissions
@@ -589,7 +602,7 @@ def t_pin_use(k, S):
     cdh = rand()
     a = k.ctap.get_assertion(RP, cdh, extensions=ext,
                              on_keepalive=k.ka("passkey login with PIN"),
-                             **k.pin_auth(S["token"], cdh))
+                             **k.pin_auth(k.token(S), cdh))
     assert a.number_of_credentials == 2
     uid = a.user["id"]
     check_assertion(a, cdh, S["users"][uid][1], UP | UV | ED)
@@ -669,7 +682,8 @@ def t_persistence(k, S):
 def t_credman(k, S):
     # Without the PIN nothing is revealed, not even a count.
     expect_error(E_PIN_REQUIRED, k.ctap.credential_mgmt, 1)
-    cm = CredentialManagement(k.ctap, PP, S["token"])
+    # A token of its own: one from an earlier step may have expired.
+    cm = CredentialManagement(k.ctap, PP, k.token(S, P_CM))
     assert cm.get_metadata()[1] == 2
     rps = cm.enumerate_rps()
     assert [r[3]["id"] for r in rps] == [RP], rps
