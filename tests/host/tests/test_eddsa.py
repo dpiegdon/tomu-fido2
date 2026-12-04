@@ -48,10 +48,10 @@ def ga(d, allow=None, tok=None, rp="example.com", up=None, ext=None, cdh=None):
 
 
 def with_pin(d):
+    """Set the PIN; returns it as a client uses it (a fresh token for
+    every request)."""
     assert set_pin(d, PIN) == OK
-    st, tok = get_token(d, PIN)
-    assert st == OK
-    return tok
+    return Pin(d, PIN)
 
 
 def hm(key, *parts):
@@ -317,7 +317,7 @@ def test_credman_mixed(dev):
         cid, pub, _ = make(dev, alg, rk=True, tok=tok, rp=rp,
                            user=b"u%d" % i, prot=1 + i % 3)
         made[cid] = (rp, alg, pub, 1 + i % 3)
-    cm = CredentialManagement(Ctap2(DirectDevice(dev)), PP, tok)
+    cm = CredentialManagement(Ctap2(DirectDevice(dev)), PP, tok())
     assert cm.get_metadata()[1] == 4
     rps = {r[3]["id"] for r in cm.enumerate_rps()}
     assert rps == {"a.example", "b.example", "c.example"}

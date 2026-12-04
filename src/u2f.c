@@ -201,6 +201,8 @@ main (int argc, const char *argv[])
 
       if (ctap_next_ttl)
         ctap_next_ttl--;
+      if (ctap_token_ttl)
+        ctap_token_ttl--;
     }
 
   random_fini ();

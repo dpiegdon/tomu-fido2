@@ -37,17 +37,17 @@ def setup_creds(sim, accounts):
     {credential ID: (rp, user)})."""
     ctap = Ctap2(sim.device())
     ClientPin(ctap).set_pin(PIN)
-    tok = ClientPin(ctap).get_pin_token(PIN)
+    pin = lambda: ClientPin(ctap).get_pin_token(PIN)   # one per request
     made = {}
     for rp, user in accounts:
         cdh = rand()
         att = ctap.make_credential(cdh, {"id": rp}, {"id": user,
                                                      "name": user.decode()},
                                    [ES256], options={"rk": True},
-                                   pin_uv_param=pin_auth(tok, cdh),
+                                   pin_uv_param=pin_auth(pin, cdh),
                                    pin_uv_protocol=1)
         made[bytes(att.auth_data.credential_data.credential_id)] = (rp, user)
-    return ctap, tok, made
+    return ctap, pin(), made
 
 
 ACCOUNTS = [("example.com", b"alice"), ("example.com", b"bob"),
@@ -113,6 +113,7 @@ def test_largest_credman_responses_fit(sim):
     p = mc_params(rp=rp, rk=True, user=b"\xff" * 64, name=long,
                   display=long, cdh=cdh, pin_auth=pin_auth(tok, cdh))
     assert dev.call(CTAPHID.CBOR, bytes([MC]) + cbor.encode(p))[0] == OK
+    tok = ClientPin(ctap).get_pin_token(PIN)    # the touch used it up
     for sub, params in ((CM_RP_BEGIN, None), (CM_CRED_BEGIN, {1: h(rp)})):
         resp = dev.call(CTAPHID.CBOR, bytes([CM]) + cbor.encode(
             cm_params(sub, params, tok)))
@@ -307,7 +308,7 @@ def test_u2f_honours_kinds_and_revocation(sim):
     dev = sim.device()
     ctap, u = Ctap2(dev), Ctap1(dev)
     ClientPin(ctap).set_pin(PIN)
-    tok = ClientPin(ctap).get_pin_token(PIN)
+    tok = lambda: ClientPin(ctap).get_pin_token(PIN)    # one per request
     app = h("u2f.example")
 
     def make(rk, prot, user):
@@ -336,7 +337,7 @@ def test_u2f_honours_kinds_and_revocation(sim):
     for kh, want in ((plain, 0x6985), (plain2, 0x6985), (rk1, 0x6985),
                      (rk2, 0x6985), (uv, 0x6A80), (rk3, 0x6A80)):
         assert u2f_status(kh) == want, kh.hex()
-    cm = CredentialManagement(ctap, PP, tok)
+    cm = CredentialManagement(ctap, PP, tok())
     cm.delete_cred(cred_desc(rk1))
     make(True, 1, b"t")                         # replaces rk2
     assert u2f_status(rk1) == 0x6A80

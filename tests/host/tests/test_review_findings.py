@@ -47,7 +47,7 @@ def test_P1_get_next_assertion_hides_protected(dev, order):
 
 def test_P2_replayed_pin_auth_without_touch(dev):
     assert set_pin(dev, PIN) == OK
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     st, c3, _ = mk(dev, True, 3, tok, rp="bank.example", user=b"alice",
                    name="alice@bank")
     st, n3, _ = mk(dev, False, 3, tok, rp="bank.example", user=b"x")
@@ -76,6 +76,9 @@ def test_P2_replayed_pin_auth_without_touch(dev):
     # with a touch the same pinAuth does verify (as CTAP 2.0 has it)
     st, r = dev.cbor(GA, ga_params(rp="bank.example", cdh=cdh, pin_auth=pa))
     assert st == OK and r[4]["name"] == "alice@bank"
+    # but only once: the touch used its token up (CTAP 2.1)
+    st, r = dev.cbor(GA, ga_params(rp="bank.example", cdh=cdh, pin_auth=pa))
+    assert st == PIN_AUTH_INVALID
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +117,7 @@ def test_P3_first_pin_needs_touch(dev):
 
 def test_P4_level_bound_into_resident_id(dev):
     assert set_pin(dev, PIN) == OK
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     st, cid, _ = mk(dev, True, 3, tok, user=b"bound")
     idx, raw = next((i, s) for i, m, s in dev.rk_slots()
                     if m == RK_VALID and rk_fields(s)["nonce"] == cid[32:])
@@ -231,7 +234,7 @@ def test_S4_failed_store_leaves_no_valid_record(dev):
 
 def test_S5_failed_make_credential_stores_nothing(dev):
     assert set_pin(dev, PIN) == OK
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     st, old, _ = mk(dev, True, None, tok, user=b"acct")
     dev.resp_max(150)                   # the response can not be built
     p = mc_params(user=b"acct", rk=True)

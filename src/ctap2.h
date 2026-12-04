@@ -51,6 +51,7 @@
 #define CTAP2_ERR_PIN_REQUIRED          0x36
 #define CTAP2_ERR_PIN_POLICY_VIOLATION  0x37
 #define CTAP2_ERR_INVALID_SUBCOMMAND    0x3e
+#define CTAP2_ERR_UNAUTHORIZED_PERMISSION 0x40
 #define CTAP1_ERR_OTHER                 0x7f
 
 void ctap2_init (void);
@@ -88,5 +89,14 @@ extern uint8_t ctap_reset_allowed;
  * which can simply use the other channel's ID.
  */
 extern uint8_t ctap_next_ttl;
+
+/*
+ * What is left of the PIN token's life in half seconds, counted down by
+ * the main thread; the token is valid while it is not 0.  The CTAP2 code
+ * sets it when it hands out a token (30 s for the first use), extends it
+ * at the first use (to 10 min from the token's start) and clears it
+ * when the token dies.
+ */
+extern uint16_t ctap_token_ttl;
 
 #endif

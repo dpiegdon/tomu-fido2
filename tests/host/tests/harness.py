@@ -159,6 +159,12 @@ class Direct:
         0 = what the main thread does after 30 s."""
         self._op(b"T", bytes([v]))
 
+    def token_ttl(self, v=None):
+        """What is left of the PIN token's life (half seconds, counted down
+        by the main thread); with V, set it first.  0: no valid token."""
+        b = self._op(b"K", b"" if v is None else struct.pack("<H", v))
+        return struct.unpack("<H", b)[0]
+
     def reset_allowed(self, v):
         self._op(b"A", bytes([v]))
 

@@ -24,7 +24,7 @@ tomu-fido2 is a fork of the U2F firmware from
 
 | | U2F firmware | tomu-fido2 |
 |---|---|---|
-| Protocols | U2F | FIDO2 (CTAP 2.0) and U2F |
+| Protocols | U2F | FIDO2 (CTAP 2.0, with the PIN tokens of CTAP 2.1) and U2F |
 | Passkeys (discoverable credentials) | no | 32, with listing and deletion |
 | PIN | no | optional |
 | Extensions | none | `hmac-secret`, `credProtect` |
@@ -136,6 +136,12 @@ fido2-token -C /dev/hidraw5     # change it
 `fido2-token -S` does not say that it waits for a touch.  Three wrong
 PINs in a row block the PIN until the key is replugged, eight in total
 block it for good; only a reset (which wipes the key) helps then.
+
+Once the PIN is entered, the program gets a token for it as in CTAP 2.1:
+for one site, for the kind of request it asked for, and only until the
+first request with a touch, the next token, or 10 minutes have passed.
+Details and what remains possible for a program that sees another one's
+requests are in [DESIGN.md](DESIGN.md#security).
 
 ### SSH
 

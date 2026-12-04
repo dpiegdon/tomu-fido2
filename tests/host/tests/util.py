@@ -48,7 +48,11 @@ PIN_NOT_SET = 0x35
 PIN_REQUIRED = 0x36
 PIN_POLICY_VIOLATION = 0x37
 INVALID_SUBCOMMAND = 0x3E
+UNAUTHORIZED_PERMISSION = 0x40
 ERR_OTHER = 0x7F
+
+# Permissions of a PIN token (CTAP 2.1, getPinUvAuthTokenUsingPinWithPermissions)
+P_MC, P_GA, P_CM, P_BE, P_LBW, P_ACFG = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
 ES256 = {"type": "public-key", "alg": -7}
@@ -246,10 +250,16 @@ def change_pin(d, old, new):
     return st
 
 
-def get_token(d, pin):
-    """(status, token or None)"""
+def get_token(d, pin, perm=None, rp=None):
+    """(status, token or None): getPINToken (5); with PERM,
+    getPinUvAuthTokenUsingPinWithPermissions (9), with rpId RP if given."""
     ka, s = shared(d)
-    st, r = d.cbor(CPIN, {1: 1, 2: 5, 3: ka, 6: pin_hash_enc(s, pin)})
+    p = {1: 1, 2: 5, 3: ka, 6: pin_hash_enc(s, pin)}
+    if perm is not None:
+        p[2], p[9] = 9, perm
+    if rp is not None:
+        p[10] = rp
+    st, r = d.cbor(CPIN, p)
     if st:
         return st, None
     assert set(r.keys()) == {2}
@@ -265,7 +275,27 @@ def retries(d):
     return r[3]
 
 
+class Pin:
+    """The PIN as a client uses it: a new token for every request.  A
+    token is used up by a request with a touch, bound to the RP of its
+    first use, and replaced by the next one handed out; pin_auth () and
+    cm_params () take a Pin where they take a token, and get one for
+    each request (with getPINToken, or as get_token () with PERM and
+    RP)."""
+
+    def __init__(self, d, pin, perm=None, rp=None):
+        self.d, self.pin, self.perm, self.rp = d, pin, perm, rp
+
+    def __call__(self):
+        st, tok = get_token(self.d, self.pin, self.perm, self.rp)
+        assert st == OK, hex(st)
+        return tok
+
+
 def pin_auth(token, cdh):
+    """pinAuth over CDH with TOKEN (a token, or a Pin)."""
+    if callable(token):
+        token = token()
     return PP.authenticate(token, cdh)
 
 
@@ -285,8 +315,10 @@ def hmac_ext(d, salts, extra=None):
 # get every field wrong.
 
 def cm_params(sub, params=None, token=None, auth=None, proto=1):
-    """Request map; with TOKEN, pinUvAuthParam is
+    """Request map; with TOKEN (a token, or a Pin), pinUvAuthParam is
     LEFT(HMAC(token, sub || cbor(params)), 16)."""
+    if callable(token):
+        token = token()
     p = {1: sub}
     if params is not None:
         p[2] = params

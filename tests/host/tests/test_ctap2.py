@@ -40,8 +40,9 @@ def test_get_info(dev):
     assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE"]
     assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
+    # pinUvAuthToken: getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1)
     assert r[4] == {"rk": True, "up": True, "clientPin": False,
-                    "credentialMgmtPreview": True}
+                    "pinUvAuthToken": True, "credentialMgmtPreview": True}
     assert r[5] == 1024
     assert r[6] == [1]
     assert r[7] == 8 and r[8] == 64
@@ -487,7 +488,14 @@ def test_pin_basic(dev):
     cp = ClientPin(Ctap2(DirectDevice(dev)))
     assert cp.get_pin_retries()[0] == 8
     tok2 = cp.get_pin_token("1234")
-    assert tok2 == tok, "pinToken is per power cycle"
+    # Every token handed out is a new one and replaces the previous one
+    # (CTAP 2.1 pinUvAuthToken; it used to be one per power cycle).
+    assert tok2 != tok
+    cdh = rand()
+    assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh))[0] == \
+        PIN_AUTH_INVALID
+    cdh = rand()
+    make_ok(dev, cdh=cdh, pin_auth=pin_auth(tok2, cdh), flags=UP | UV | AT)
     cp.change_pin("1234", "abcdef")
     with pytest.raises(CtapError) as e:
         cp.get_pin_token("1234")
@@ -500,6 +508,7 @@ def test_pin_token_dies_on_change(dev):
     _, tok = get_token(dev, "1234")
     cdh = rand()
     make_ok(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh), flags=UP | UV | AT)
+    _, tok = get_token(dev, "1234")     # the touch used the first one up
     assert change_pin(dev, "1234", "4321") == OK
     cdh = rand()
     assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh))[0] == \
@@ -508,6 +517,7 @@ def test_pin_token_dies_on_change(dev):
     assert tok2 != tok
     cdh = rand()
     make_ok(dev, cdh=cdh, pin_auth=pin_auth(tok2, cdh), flags=UP | UV | AT)
+    _, tok2 = get_token(dev, "4321")    # the touch used it up
     # A reboot also changes the token
     dev.reboot()
     cdh = rand()
@@ -662,7 +672,7 @@ def test_pin_required_and_uv(dev):
     assert set_pin(dev, "1234") == OK
     st, _, _ = make(dev)
     assert st == PIN_REQUIRED
-    st, tok = get_token(dev, "1234")
+    tok = Pin(dev, "1234")
     cdh = rand()
     cid, pub, _ = make_ok(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh),
                           flags=UP | UV | AT)
@@ -786,7 +796,7 @@ def test_hmac_secret_uv_differs(dev):
     s = rand()
     o_nouv, _ = hmac_get(dev, cid, [s])
     assert set_pin(dev, "1234") == OK
-    _, tok = get_token(dev, "1234")
+    tok = Pin(dev, "1234")
     o_uv, _ = hmac_get(dev, cid, [s], pin_tok=tok, flags=UP | UV | ED)
     assert o_uv != o_nouv
     assert hmac_get(dev, cid, [s], pin_tok=tok, flags=UP | UV | ED)[0] == o_uv

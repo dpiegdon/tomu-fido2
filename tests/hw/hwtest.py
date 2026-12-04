@@ -20,7 +20,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 18 touches, 3 replugs.
+Takes about five minutes: 19 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in ../host/
                                 (developers; needs "make test" first)
@@ -70,6 +70,9 @@ ES256 = [{"type": "public-key", "alg": -7}]
 EDDSA = [{"type": "public-key", "alg": -8}]
 PP = PinProtocolV1()
 PIN1, PIN2 = "1234", "tomu-4711"
+P_MC, P_GA, P_CM = (ClientPin.PERMISSION.MAKE_CREDENTIAL,
+                    ClientPin.PERMISSION.GET_ASSERTION,
+                    ClientPin.PERMISSION.CREDENTIAL_MGMT)
 
 
 def h(data):
@@ -300,6 +303,17 @@ class Key:
         return {"pin_uv_param": PP.authenticate(token, cdh),
                 "pin_uv_protocol": 1}
 
+    def token(self, S, perm=None):
+        """A new PIN token, as clients get one for each request (a token
+        is used up by a request with a touch, and replaced by the next
+        one).  With PERM python-fido2 asks for it with permissions and
+        the RP ID (getInfo announces pinUvAuthToken), else with
+        getPINToken."""
+        if perm is None:
+            return self.pin.get_pin_token(S["pin"])
+        return self.pin.get_pin_token(S["pin"], perm,
+                                      None if perm == P_CM else RP)
+
 
 def expect_error(code, fn, *a, **kw):
     try:
@@ -381,6 +395,8 @@ def t_info(k, S):
     assert "FIDO_2_0" in i.versions and "U2F_V2" in i.versions, i.versions
     assert "FIDO_2_1_PRE" in i.versions, i.versions
     assert i.options.get("credentialMgmtPreview") is True
+    assert i.options.get("pinUvAuthToken") is True
+    assert "FIDO_2_1" not in i.versions, i.versions
     assert "hmac-secret" in i.extensions and "credProtect" in i.extensions
     assert bytes(i.aaguid) == AAGUID
     assert i.options.get("rk") is True and i.options.get("up") is True
@@ -585,12 +601,43 @@ def t_pin_use(k, S):
     S["ctr"] = a.auth_data.counter
 
 
+def t_pin_token(k, S):
+    # A token with permission ga for RP (getPinUvAuthTokenUsingPinWithPermissions)
+    tok = k.token(S, P_GA)
+    cid = S["users"][S["hs_uid"]][0]
+    cdh = rand()
+    pa = k.pin_auth(tok, cdh)
+    # not for another site, nor for credential management
+    expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, "other.example",
+                 cdh, allow_list=[cred(cid)], **pa)
+    expect_error(E_PIN_AUTH_INVALID,
+                 CredentialManagement(k.ctap, PP, tok).get_metadata)
+    # the probe browsers send first: no touch, the token stays usable
+    k.env.no_touch()
+    try:
+        a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)],
+                                 options={"up": False}, **pa)
+        assert a.auth_data.flags == 0, a.auth_data.flags
+    finally:
+        k.env.done_no_touch()
+    a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)],
+                             on_keepalive=k.ka("login with a PIN token"),
+                             **pa)
+    check_assertion(a, cdh, S["users"][S["hs_uid"]][1], UP | UV)
+    S["ctr"] = a.auth_data.counter
+    # used up by the touch: the same request again is refused at once
+    expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, RP, cdh,
+                 allow_list=[cred(cid)], **pa)
+    assert k.retries() == 8
+
+
 def t_pin_change_block(k, S):
+    old = k.token(S)
     k.pin.change_pin(PIN1, PIN2)
     S["pin"] = PIN2
     cdh = rand()
     expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, RP, cdh,
-                 **k.pin_auth(S["token"], cdh))    # token of the old PIN
+                 **k.pin_auth(old, cdh))    # token of the old PIN
     expect_error(E_PIN_INVALID, k.pin.get_pin_token, PIN1)
     expect_error(E_PIN_INVALID, k.pin.get_pin_token, "0000")
     expect_error(E_PIN_AUTH_BLOCKED, k.pin.get_pin_token, "1111")
@@ -654,7 +701,7 @@ def t_cred_protect(k, S):
         cdh, {"id": RP}, {"id": b"protected"}, ES256,
         extensions={"credProtect": 3},
         on_keepalive=k.ka("register a credential that needs the PIN"),
-        **k.pin_auth(S["token"], cdh))
+        **k.pin_auth(k.token(S, P_MC), cdh))
     assert att.auth_data.extensions == {"credProtect": 3}
     cid, pub = check_attestation(att, cdh, UP | UV | AT | ED)
     expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
@@ -667,7 +714,7 @@ def t_cred_protect(k, S):
     cdh = rand()
     a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)],
                              on_keepalive=k.ka("login with the PIN"),
-                             **k.pin_auth(S["token"], cdh))
+                             **k.pin_auth(k.token(S, P_GA), cdh))
     check_assertion(a, cdh, pub, UP | UV)
     S["cid3"] = cid
 
@@ -683,7 +730,7 @@ def t_eddsa(k, S):
         {"id": b"edward", "name": "Edward", "displayName": "Edward"},
         EDDSA + ES256, extensions={"hmac-secret": True}, options={"rk": True},
         on_keepalive=k.ka("register an EdDSA passkey"),
-        **k.pin_auth(S["token"], cdh))
+        **k.pin_auth(k.token(S), cdh))
     say("        makeCredential: %.2f s" % (time.monotonic() - t0))
     cid, pub = check_attestation(att, cdh, UP | UV | AT | ED, alg=-8)
     S["cid_ed"] = cid
@@ -692,7 +739,7 @@ def t_eddsa(k, S):
     t0 = time.monotonic()
     a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)], extensions=ext,
                              on_keepalive=k.ka("login with the EdDSA passkey"),
-                             **k.pin_auth(S["token"], cdh))
+                             **k.pin_auth(k.token(S, P_GA), cdh))
     say("        getAssertion with hmac-secret: %.2f s"
         % (time.monotonic() - t0))
     check_assertion(a, cdh, pub, UP | UV | ED)
@@ -710,7 +757,7 @@ def t_eddsa(k, S):
     finally:
         k.env.done_no_touch()
     # listed with its algorithm; U2F does not know it
-    cm = CredentialManagement(k.ctap, PP, S["token"])
+    cm = CredentialManagement(k.ctap, PP, k.token(S, P_CM))
     c = next(c for c in cm.enumerate_creds(h(RP)) if c[7]["id"] == cid)
     assert c[8][3] == -8 and same_key(cose_pub(c[8]), pub)
     try:
@@ -767,6 +814,7 @@ STEPS = [
     ("passkeys: two accounts, hmac-secret", t_resident_hmac),
     ("PIN: set (with a touch), wrong PIN counted, PIN required", t_pin_set),
     ("PIN: verified login, names, separate secret", t_pin_use),
+    ("PIN token: one site, used up by a touch", t_pin_token),
     ("PIN: change, three wrong tries block", t_pin_change_block),
     ("power cycle: counter, PIN, passkeys, secret kept", t_persistence),
     ("passkeys: list with PIN, delete one (revoked)", t_credman),

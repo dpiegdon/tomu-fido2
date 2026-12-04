@@ -2,7 +2,7 @@
 
 Everything in this repository is tested on the PC against an emulated
 flash (`tests/host/`).  This is the procedure for a real key.  It takes
-about fifteen minutes, most of it `hwtest.py` (five minutes, 18 touches,
+about fifteen minutes, most of it `hwtest.py` (five minutes, 19 touches,
 3 replugs).
 
 **The key you test with is wiped several times.**  Use one that holds
@@ -98,7 +98,7 @@ erases this firmware and its storage.
    each time after a pause of half a second so that a finger still on
    the pads from the step before does not count.  Touch only when asked,
    and only once.  **Check:**
-   * the summary ends with `19 of 19 steps passed on the real key`;
+   * the summary ends with `20 of 20 steps passed on the real key`;
    * the step "EdDSA: ..." prints how long its requests took, the
      touch included; the assertion without a touch is expected to take
      about one second (an estimate, see DESIGN.md, "Timing");
@@ -126,7 +126,8 @@ The key is empty and has no PIN after `hwtest.py`.
 * `fido2-token -L`, then `fido2-token -I <device>`: versions `U2F_V2`,
   `FIDO_2_0`, `FIDO_2_1_PRE`; extensions `credProtect`, `hmac-secret`;
   options `rk`,
-  `up`, `noclientPin`, `credentialMgmtPreview`; algorithms `es256`,
+  `up`, `noclientPin`, `credentialMgmtPreview`, `pinUvAuthToken`;
+  algorithms `es256`,
   `eddsa`; 8 PIN retries.
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):
@@ -135,7 +136,9 @@ The key is empty and has no PIN after `hwtest.py`.
   `fido2-token -D -i <credential id> <device>` deletes one; each asks for
   the PIN and none needs a touch.  Setting the PIN needs a touch (both
   LEDs blink; `fido2-token` does not ask for it).  In Chrome the same is
-  meant to be under chrome://settings/securityKeys; not tried yet.
+  meant to be under chrome://settings/securityKeys; not tried yet.  The
+  PIN entered there is good for 10 minutes: a deletion after that fails,
+  and the page has to be opened again.
 * crede: `crede status --fido2` ends with "usable by crede"; then
   `crede slot add` (type fido2) and `crede slot list --fido2`.  Unplug,
   plug in, list again.

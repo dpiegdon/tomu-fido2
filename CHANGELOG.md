@@ -14,6 +14,19 @@
   half a second, estimated): the public key, which Ed25519 signs over,
   is not stored and is computed again each time.  Free flash for code
   goes down from about 7.3 KiB to about 2.8 KiB.
+- PIN tokens as in CTAP 2.1: getInfo announces `pinUvAuthToken`, and
+  browsers, OpenSSH, `fido2-token` and python-fido2 now ask for a token
+  for one kind of request (register, sign in, manage passkeys) and one
+  site.  A token is bound to the site of its first use, ends with the
+  first request that gets a touch, is replaced by the next token, and
+  lasts 10 minutes at most (30 s if unused).  Before, one token per
+  power-up was good for everything until the key was unplugged, so a
+  program that saw another one's request could repeat it for any site
+  and at any time; what is still possible is in DESIGN.md, Security.
+  Programs that use getPINToken keep working, also for credential
+  management; deleting a passkey in chrome://settings/securityKeys more
+  than 10 minutes after entering the PIN fails (open the page again).
+  Costs 440 bytes of flash and 40 bytes of the CTAPHID thread's stack.
 
 ## 1.0.1
 

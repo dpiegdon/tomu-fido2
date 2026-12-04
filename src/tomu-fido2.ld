@@ -10,8 +10,9 @@ __process0_stack_size__  = 0x0180; /* Main program   (depth  144)       */
 __process1_stack_size__  = 0x0100; /* pwm            (depth   88)       */
 __process2_stack_size__  = 0x0100; /* blk            (depth  104)       */
 __process3_stack_size__  = 0x0180; /* usb-hid        (depth  200)       */
-__process4_stack_size__  = 0x0a00; /* u2f-hid/CTAP2  (depth 2096;       */
-                                   /* Ed25519 signing is not deeper)    */
+__process4_stack_size__  = 0x09d8; /* u2f-hid/CTAP2  (depth 2096;       */
+                                   /* Ed25519 signing is not deeper;    */
+                                   /* stack_wipe needs 2200)            */
 __process5_stack_size__  = 0x0180; /* rng            (depth  208)       */
 __process6_stack_size__  = 0x0168; /* csn (touch)    (depth  152)       */
 

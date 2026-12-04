@@ -9,7 +9,10 @@ without a directory are in `src/`.
 
 * CTAP 2.0 over USB HID: authenticatorMakeCredential, GetAssertion,
   GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1: set, change,
-  getPINToken, retries) and Reset.
+  getPINToken, retries) and Reset.  PIN tokens as in CTAP 2.1, with
+  permissions and bound to one relying party
+  (getPinUvAuthTokenUsingPinWithPermissions, option `pinUvAuthToken`;
+  see "Behaviour and limits").
 * **Setting the first PIN needs a touch** (not in CTAP: see Security).
   Programs do not ask for this touch, since no other key needs it: when
   you set a PIN, both LEDs blink and the key waits up to 30 s for you to
@@ -24,8 +27,8 @@ without a directory are in `src/`.
   passkey (`fido2-token -L`, `-L -r`, `-L -k`, `-D -i`, python-fido2's
   `CredentialManagement`).  This is the
   prototype of CTAP 2.1 (command 0x41, getInfo version `FIDO_2_1_PRE`
-  and option `credentialMgmtPreview`), authorised with the PIN protocol 1
-  token, without updateUserInformation.  OpenSSH resident keys
+  and option `credentialMgmtPreview`), authorised with a PIN token with
+  the `cm` permission, without updateUserInformation.  OpenSSH resident keys
   (`ssh-keygen -O resident`, `-O verify-required`, `ssh-keygen -K`) work.
 * ES256 (ECDSA P-256 / SHA-256) and EdDSA (Ed25519, RFC 8032).
   makeCredential takes the first of the two in the platform's
@@ -127,6 +130,50 @@ without a directory are in `src/`.
   one it needs the full ID.
 * Unknown sub-commands of ClientPIN and credential management are
   answered with CTAP2_ERR_INVALID_SUBCOMMAND.
+* PIN tokens follow CTAP 2.1 (6.5.2.1, 6.5.5.7).  getInfo announces the
+  option `pinUvAuthToken`, so clients that know it (Chromium, Firefox,
+  libfido2 and with it OpenSSH and `fido2-token`, python-fido2) ask for
+  a token with permissions (ClientPIN subcommand 9): `mc` for
+  makeCredential, `ga` for getAssertion, `cm` for credential
+  management, and optionally the RP ID it is for.  The other
+  permissions CTAP defines (`be`, `lbw`, `acfg`, `pcmr`) are refused with
+  CTAP2_ERR_UNAUTHORIZED_PERMISSION, permissions 0 with
+  CTAP1_ERR_INVALID_PARAMETER, both before the PIN is looked at;
+  undefined bits are ignored.  getPINToken (subcommand 5), which older
+  clients use, gives `mc`, `ga` and `cm`.  The rules:
+  * There is one token.  Each one handed out (5 or 9) is a new random
+    value and replaces the one before; a PIN change, a reset and a power
+    cycle end it.  A wrong PIN leaves it alone.
+  * It must be used within 30 s, and is valid for 10 minutes from when
+    it was handed out (counted by the firmware in half seconds).
+  * One given without an RP ID (and getPINToken's) is bound to the RP of
+    the first makeCredential or getAssertion it is used with.
+  * A makeCredential, or a getAssertion with a touch, uses it up: after
+    the touch it is refused for everything.  A getAssertion without a
+    touch does not (clients ask that way, with the same token or
+    pinAuth, which of an account's credentials are on the key before
+    they send the real request), nor does a makeCredential that ends
+    with CTAP2_ERR_CREDENTIAL_EXCLUDED or a request whose touch times out.
+  * Credential management with a token bound to an RP: only the
+    credentials of that RP are listed or deleted; the counts and the list
+    of RPs are refused.  Credential management does not use a token up,
+    and an enumeration ends with the token that started it.
+  * A token that is not valid, lacks the permission or is bound to
+    another RP gets CTAP2_ERR_PIN_AUTH_INVALID, as an invalid pinAuth
+    does, and costs no PIN attempt.
+
+  Where this differs from CTAP 2.1: `cm` is granted although getInfo
+  announces only the prototype of credential management (CTAP ties `cm`
+  to the option `credMgmt`, but Chromium asks for it for the prototype),
+  and getPINToken's tokens carry `cm` (CTAP 2.1 has the prototype command
+  accept any token).  Subcommand 9 answers CTAP2_ERR_PIN_NOT_SET on a key
+  without a PIN, as getPINToken does, and like it checks for a blocked
+  PIN after the key agreement, not before.  Consequence of the 10
+  minutes: chrome://settings/securityKeys keeps the token it got when the
+  PIN was entered, and deleting a passkey there more than 10 minutes
+  later fails; open the page again.  getInfo does not claim `FIDO_2_1`:
+  that needs PIN protocol 2 and authenticatorCredentialManagement (0x0a)
+  as well, which the key does not have.
 * **Deleting or replacing a passkey revokes it on this key.**  Its ID is
   accepted only while the passkey is stored: afterwards an allowList, an
   excludeList, U2F and hmac-secret all treat it as unknown, and the
@@ -245,15 +292,29 @@ you rely on it.
   touch, gets a signature without the UP flag over data it chooses from
   each of them (for a passkey also its user ID; each signature advances
   the global counter).  hmac-secret can be used with a touch and without
-  the PIN, and then yields the "no user verification" secret.  A PIN
-  token is valid for all relying parties until the key is unplugged.  A
-  pinAuth is a MAC over fixed contents (PIN protocol 1 has no nonce), so
-  a program that sees another program's request (every program can, see
-  "Behaviour") can repeat it until the key is unplugged or the PIN
-  changed: a credential management request, for example to list the
-  relying parties or the accounts of one; and a getAssertion's
-  clientDataHash and pinAuth with any RP ID, which then gets UV, but
-  only with a touch (without one it verifies nobody).
+  the PIN, and then yields the "no user verification" secret.
+* **A request seen can be repeated, within limits.**  A pinAuth is a
+  MAC over fixed contents (PIN protocol 1 has no nonce), so a program
+  that sees another program's request (every program can, see
+  "Behaviour") can send it again while the token it was made with is
+  valid.  PIN tokens (see "Behaviour") limit that: a token serves one
+  relying party, it is used up by the first makeCredential or
+  getAssertion that gets a touch, the next token anybody gets replaces
+  it, and it lives 10 minutes at most.  So a pinAuth no longer works
+  for another RP ID, nor after the request it was made for has had its
+  touch.  What remains: a pinAuth seen before that touch, which includes
+  the probes without touch that browsers send first with the same
+  pinAuth, can be used for a request of one's own to the same relying
+  party, makeCredential or getAssertion as the token allows (with
+  getPINToken's, both), with other options, e.g. hmac-secret with a salt
+  of one's own; it gets UV only with a touch (without one it verifies
+  nobody), and the user's touch may go to it, since a touch is not bound
+  to a request.  A credential management request can be repeated as it
+  was, while its token lives (it is not used up, and Chromium keeps
+  it): listing the relying parties or the accounts of one again, or
+  deleting the same passkey again.  The token itself goes to the client
+  encrypted with the key agreement, so seeing that exchange does not
+  reveal it.
 * **Randomness** comes from ADC noise (NeuG).  Its quality on this chip
   has not been measured, and its health tests would not notice a dead
   noise source.  Signature nonces are additionally derived from the
@@ -343,9 +404,10 @@ after flashing.
   storage takes the top of the flash: 1 page device key, 2 pages state
   log (counter, PIN hash, retries), `RK_PAGES` pages of resident
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
-  and about 2.8 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
+  and about 2.4 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
   1.5 KiB, of which 0.7 KiB constants; curve arithmetic 2.3 KiB, of
-  which 1 KiB table; the rest in CTAP2 and the store).  The header's erase masks are
+  which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
+  tokens 440 bytes).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
@@ -449,11 +511,16 @@ after flashing.
   its computing within the period; the longest ones are a few P-256
   operations, seconds at most.  The simulator refuses a wait that was not preceded by a
   feed.
-* The CTAPHID thread has a 2560-byte stack; its computed worst case
+* The CTAPHID thread has a 2520-byte stack; its computed worst case
   is about 2100 bytes plus a 36-byte exception frame (from
   `-fcallgraph-info=su`: the thread function, ctap2_process,
   getAssertion and then, equally deep, either the ECDH of hmac-secret or
-  the ECDSA signature).  The Ed25519 signature needs about 790 bytes
+  the ECDSA signature).  The deepest use of it is `stack_wipe`, which
+  overwrites what the handlers used after every request: 2200 bytes plus
+  the exception frame.  It was 2560 bytes until the state of PIN
+  tokens took 40 bytes of RAM from it (the RP ID hash 32 bytes, the
+  permissions 1, the timer 2, besides the token's 32 as before); 8 bytes
+  of RAM are free.  The Ed25519 signature needs about 790 bytes
   below the function that calls it, the ECDSA one about 1420, so EdDSA
   did not make it deeper (the ECDSA path keeps its hash at the end of
   the signature buffer, so that the added EdDSA branch costs it no

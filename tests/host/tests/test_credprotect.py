@@ -95,7 +95,7 @@ def test_levels_without_and_with_uv(dev):
         CREDENTIAL_EXCLUDED
     # with a PIN and UV: everything
     assert set_pin(dev, PIN) == OK
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     st, r = ga(dev, tok=tok)
     assert set(ids_of(dev, st, r)) == set(made.values())
     for cid in list(made.values()) + [n3, n2]:
@@ -145,7 +145,7 @@ def test_up_false(dev):
     assert set_pin(dev, PIN) == OK
     dev.touch(TIMEOUT)
     assert ga(dev, up=False)[0] == NO_CREDENTIALS
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     assert ga(dev, up=False, tok=tok)[0] == NO_CREDENTIALS
     # an invalid pinAuth is still an error
     cdh = rand()
@@ -173,7 +173,7 @@ def test_up_false(dev):
 
 def test_delete_and_replace_revoke(dev):
     assert set_pin(dev, PIN) == OK
-    _, tok = get_token(dev, PIN)
+    tok = Pin(dev, PIN)
     st, old, _ = mk(dev, True, 2, tok, user=b"acct", hs=True)
     st, other, _ = mk(dev, True, 2, tok, user=b"other", hs=True)
     salt = rand()
@@ -273,7 +273,7 @@ def test_derivation_of_resident_and_protected(tmp_path):
         assert ga(d, [plain_id], rp=rp)[0] == OK
         assert ga(d, [uv_id], rp=rp)[0] == NO_CREDENTIALS      # needs UV
         assert set_pin(d, PIN) == OK
-        _, tok = get_token(d, PIN)
+        tok = Pin(d, PIN)
         cdh = rand()
         st, r = d.cbor(GA, ga_params(rp=rp, allow=[uv_id], cdh=cdh,
                                      pin_auth=pin_auth(tok, cdh)))

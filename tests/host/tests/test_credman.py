@@ -34,15 +34,15 @@ def make_rk(d, rp="example.com", user=b"user1", tok=None, **kw):
 
 
 def with_pin(d):
-    """Set the PIN, return a fresh token."""
+    """Set the PIN, return token (d)."""
     assert set_pin(d, PIN) == OK
     return token(d)
 
 
 def token(d):
-    st, tok = get_token(d, PIN)
-    assert st == OK
-    return tok
+    """The PIN as a client uses it: a fresh token for every request
+    (a token is used up by a touch, and replaced by the next one)."""
+    return Pin(d, PIN)
 
 
 def cm(d, sub, params=None, tok=None, **kw):
@@ -51,7 +51,7 @@ def cm(d, sub, params=None, tok=None, **kw):
 
 def credman(d, tok):
     ctap = Ctap2(DirectDevice(d))
-    return CredentialManagement(ctap, PP, tok)
+    return CredentialManagement(ctap, PP, tok() if callable(tok) else tok)
 
 
 def all_rps(d, tok):
@@ -104,6 +104,7 @@ def test_python_fido2_credman(rkdev):
         cid, pub = make_rk(d, rp, user, tok, name=user.decode() + "@x",
                            display=user.decode().title())
         made[cid] = (rp, user, pub)
+    cm_ = credman(d, tok)               # the registrations replaced its token
     meta = cm_.get_metadata()
     assert meta == {1: len(made), 2: cap - len(made)}
 
@@ -166,6 +167,7 @@ def test_python_fido2_credman(rkdev):
     # and the freed slots can be used again
     for i in range(cap):
         make_rk(d, "example.com", b"u%d" % i, tok)
+    cm_ = credman(d, tok)
     assert cm_.get_metadata() == {1: cap, 2: 0}
 
 
@@ -254,6 +256,7 @@ def test_no_pin_no_information(dev):
 def test_pin_auth_checked(dev):
     tok = with_pin(dev)
     make_rk(dev, tok=tok)
+    tok = tok()                         # one token for all the cases
     r0 = retries(dev)
     rph = {1: h("example.com")}
     cases = [
@@ -282,12 +285,12 @@ def test_pin_auth_checked(dev):
     # Wrong MACs, like everywhere else in this firmware, are not counted
     # as PIN attempts: the PIN still works and no retry was used.
     assert retries(dev) == r0
-    assert token(dev) is not None
     assert cm(dev, CM_META, tok=tok)[0] == OK
+    assert get_token(dev, PIN)[0] == OK
 
 
 def test_token_dies_with_pin_change_and_power_cycle(dev):
-    tok = with_pin(dev)
+    tok = with_pin(dev)()
     assert cm(dev, CM_META, tok=tok)[0] == OK
     assert change_pin(dev, PIN, "5678") == OK
     assert cm(dev, CM_META, tok=tok)[0] == PIN_AUTH_INVALID
@@ -386,6 +389,7 @@ def test_enumeration_state_is_not_shared(dev):
     after it; anything else in between ends it."""
     tok = with_pin(dev)
     fill(dev, tok)
+    tok = tok()                         # no token request in between
     begin_rp = cm_params(CM_RP_BEGIN, token=tok)
     begin_cr = cm_params(CM_CRED_BEGIN, {1: h("rp0.example")}, tok)
 
@@ -410,6 +414,8 @@ def test_enumeration_state_is_not_shared(dev):
     assert cm(dev, CM_CRED_NEXT) == (NOT_ALLOWED, None)
     assert dev.cbor(GNA) == (NOT_ALLOWED, None)
     # any other message in between
+    tok = token(dev)()                  # the touch used the token up
+    begin_rp = cm_params(CM_RP_BEGIN, token=tok)
     for other in (lambda: dev.cbor(INFO), lambda: retries(dev),
                   lambda: cm(dev, CM_META, tok=tok),
                   lambda: cm(dev, CM_DELETE, {2: cred_desc(rand(64))}, tok),
@@ -422,7 +428,7 @@ def test_enumeration_state_is_not_shared(dev):
         other()
         assert cm(dev, CM_RP_NEXT) == (NOT_ALLOWED, None)
     # undisturbed it works, and a GetNext keeps it going
-    tok = token(dev)                    # the reboot made a new one
+    tok = token(dev)()                  # the reboot made a new one
     begin_rp = cm_params(CM_RP_BEGIN, token=tok)
     started(begin_rp)
     assert cm(dev, CM_RP_NEXT)[0] == OK
@@ -435,8 +441,9 @@ def test_enumeration_expires(dev):
     for getNextAssertion as well."""
     tok = with_pin(dev)
     fill(dev, tok)
-    for p, nxt in ((cm_params(CM_RP_BEGIN, token=tok), CM_RP_NEXT),
-                   (cm_params(CM_CRED_BEGIN, {1: h("rp2.example")}, tok),
+    t = tok()                           # each request is sent twice
+    for p, nxt in ((cm_params(CM_RP_BEGIN, token=t), CM_RP_NEXT),
+                   (cm_params(CM_CRED_BEGIN, {1: h("rp2.example")}, t),
                     CM_CRED_NEXT)):
         assert dev.cbor(CM, p)[0] == OK
         dev.next_ttl(1)                 # nearly over: still fine
@@ -459,12 +466,14 @@ def test_enumeration_after_delete_and_store(dev):
     tok = with_pin(dev)
     fill(dev, tok)
     creds = creds_of(dev, tok, "rp0.example")
-    assert cm(dev, CM_RP_BEGIN, tok=tok)[0] == OK
-    assert cm(dev, CM_DELETE, {2: creds[0][7]}, tok) == (OK, None)
+    t = tok()                           # no token request in between
+    assert cm(dev, CM_RP_BEGIN, tok=t)[0] == OK
+    assert cm(dev, CM_DELETE, {2: creds[0][7]}, t) == (OK, None)
     assert cm(dev, CM_RP_NEXT) == (NOT_ALLOWED, None)
     assert len(creds_of(dev, tok, "rp0.example")) == 1
-    assert cm(dev, CM_CRED_BEGIN, {1: h("rp0.example")}, tok)[0] == OK
-    make_rk(dev, "rp0.example", b"new", tok)
+    t = tok()
+    assert cm(dev, CM_CRED_BEGIN, {1: h("rp0.example")}, t)[0] == OK
+    make_rk(dev, "rp0.example", b"new", t)
     assert cm(dev, CM_CRED_NEXT) == (NOT_ALLOWED, None)
     assert {c[6]["id"] for c in creds_of(dev, tok, "rp0.example")} == \
         {b"u1", b"new"}
@@ -579,9 +588,10 @@ def test_delete_power_loss(tmp_path, mode):
             victim = cids[trial % 5]
             vslot = next(i for i, m, s in before
                          if rk_fields(s)["nonce"] == victim[32:])
+            t = tok()                   # getting a token writes flash
             d.powerfail(n, mode)
             try:
-                st, _ = cm(d, CM_DELETE, {2: cred_desc(victim)}, tok)
+                st, _ = cm(d, CM_DELETE, {2: cred_desc(victim)}, t)
                 d.powerfail(-1)
                 assert st == OK
                 lost = False
@@ -633,6 +643,7 @@ def test_delete_power_loss(tmp_path, mode):
 def test_delete_on_worn_flash(dev):
     tok = with_pin(dev)
     cid, _ = make_rk(dev, tok=tok)
+    tok = tok()                         # getting a token writes flash
     dev.worn(1)
     assert cm(dev, CM_DELETE, {2: cred_desc(cid)}, tok) == (ERR_OTHER, None)
     assert cm(dev, CM_META, tok=tok)[1][1] == 1
@@ -783,6 +794,7 @@ def test_repeated_top_level_key(dev):
     must be impossible: a repeated key is refused."""
     tok = with_pin(dev)
     victim, _ = make_rk(dev, "victim.example", b"v", tok)
+    tok = tok()                         # one token for the MACs below
     for sub, first in ((6, {2: cred_desc(victim)}),
                        (4, {1: h("victim.example")})):
         mac = PP.authenticate(tok, bytes([sub]) + b"\xa0")
@@ -846,8 +858,10 @@ def test_corrupt_lengths_are_dead(tmp_path, pages, field, value):
 
 
 def test_client_pin_unknown_subcommand(dev):
-    for sub in (6, 7, 8, 9, 10, 0x100):
+    for sub in (6, 7, 8, 10, 0x100):
         assert dev.cbor(CPIN, {1: 1, 2: sub})[0] == INVALID_SUBCOMMAND
+    # 9 is getPinUvAuthTokenUsingPinWithPermissions now (CTAP 2.1)
+    assert dev.cbor(CPIN, {1: 1, 2: 9})[0] == MISSING_PARAMETER
     assert dev.cbor(CPIN, {1: 1})[0] == MISSING_PARAMETER
 
 
@@ -855,9 +869,9 @@ def test_resident_credential_on_worn_flash(dev):
     """A record that does not read back is not reported as made: its ID
     would not work anywhere (a resident ID needs its slot)."""
     tok = with_pin(dev)
-    dev.worn(1)
     p = mc_params(rp="worn.example", user=b"w", rk=True)
-    p[8], p[9] = pin_auth(tok, p[1]), 1
+    p[8], p[9] = pin_auth(tok, p[1]), 1     # getting a token writes flash
+    dev.worn(1)
     assert dev.cbor(MC, p)[0] == ERR_OTHER
     dev.worn(0)
     assert cm(dev, CM_META, tok=tok)[1][1] == 0

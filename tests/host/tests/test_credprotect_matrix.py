@@ -29,7 +29,7 @@ def setup(dev, pin):
     tok = None
     if pin:
         assert set_pin(dev, PIN) == OK
-        _, tok = get_token(dev, PIN)
+        tok = Pin(dev, PIN)
     creds = {}
     for i in range(2):                  # two of each: getNextAssertion
         for rk in (True, False):

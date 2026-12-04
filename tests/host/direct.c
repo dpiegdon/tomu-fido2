@@ -471,6 +471,13 @@ main (int argc, char **argv)
           ctap_reset_allowed = data[0];
           reply (0, NULL, 0);
           break;
+        case 'K':               /* ctap_token_ttl (2, LE; the main
+                                   thread's countdown): set it if given,
+                                   answer what it is */
+          if (len == 2)
+            ctap_token_ttl = data[0] | data[1] << 8;
+          reply (0, &ctap_token_ttl, 2);
+          break;
         case 'L':               /* flash operation budget (8, LE; -1 off):
                                    when used up, reported as a power loss */
           memcpy (&host_op_budget, data, 8);

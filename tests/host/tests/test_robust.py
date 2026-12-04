@@ -200,7 +200,8 @@ def test_unknown_keys_extensions(dev):
     for k in (8, 9, 0x20, -1):
         q[k] = [Raw(b"\xf6"), {"a": 1}]
     assert dev.raw(bytes([GA]) + enc(q))[0] == OK
-    assert dev.cbor(CPIN, {1: 1, 2: 1, 9: "x", 0x10: [1]})[0] == OK
+    # (9, permissions, and 10, rpId, are clientPIN keys since CTAP 2.1)
+    assert dev.cbor(CPIN, {1: 1, 2: 1, 0x0b: "x", 0x10: [1]})[0] == OK
 
 
 def complete(j):
@@ -249,10 +250,12 @@ def test_credman_wrong_types_authenticated(dev):
     _, tok = get_token(dev, "1234")
 
     def new_cred():
+        nonlocal tok
         p = mc_params(rk=True)
         p[8], p[9] = pin_auth(tok, p[1]), 1
         st, r = dev.cbor(MC, p)
         assert st == OK
+        _, tok = get_token(dev, "1234")     # the touch used it up
         return r[2][55:55 + 64]
 
     def count():
