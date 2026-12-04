@@ -41,8 +41,17 @@
   were CTAP2_ERR_PIN_AUTH_INVALID); clientPIN and credential management
   take protocol 0 for an unknown one (it was
   CTAP2_ERR_MISSING_PARAMETER).
-  Costs 648 bytes of flash, no RAM, and 16 bytes of the CTAPHID
+  Costs 664 bytes of flash, no RAM, and 16 bytes of the CTAPHID
   thread's stack depth (within the stack it has).
+- Passkeys of a site come newest first, as CTAP 2.1 prescribes:
+  getAssertion returns the one registered last, getNextAssertion the
+  others from newer to older.  Before, they came in the order of their
+  slots in flash, which garbage collection changes.  An account
+  registered again counts as new.
+  Credential management lists a site's passkeys in the same order.
+  Each stored passkey carries a creation stamp for this, which never
+  leaves the key; the stored displayName is now cut to 36 bytes
+  instead of 40.  Costs 56 bytes of flash and no RAM.
 
 ## 1.0.1
 

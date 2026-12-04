@@ -380,12 +380,12 @@ def fill(d, tok, n_rps=3, per_rp=2):
 def test_enumeration_order_and_end(dev):
     tok = with_pin(dev)
     fill(dev, tok)
-    rps = all_rps(dev, tok)
-    assert [e["id"] for e in rps.values()] == \
+    rps = all_rps(dev, tok)             # each once, in no particular order
+    assert sorted(e["id"] for e in rps.values()) == \
         ["rp0.example", "rp1.example", "rp2.example"]
     assert cm(dev, CM_RP_NEXT) == (NOT_ALLOWED, None)      # past the end
     creds = creds_of(dev, tok, "rp1.example")
-    assert [c[6]["id"] for c in creds] == [b"u0", b"u1"]
+    assert [c[6]["id"] for c in creds] == [b"u1", b"u0"]   # newest first
     assert cm(dev, CM_CRED_NEXT) == (NOT_ALLOWED, None)
     # single result: nothing to continue
     make_rk(dev, "single.example", b"s", tok)
@@ -477,6 +477,7 @@ def test_enumeration_after_delete_and_store(dev):
     fill(dev, tok)
     creds = creds_of(dev, tok, "rp0.example")
     t = tok()                           # no token request in between
+    assert [c[6]["id"] for c in creds] == [b"u1", b"u0"]
     assert cm(dev, CM_RP_BEGIN, tok=t)[0] == OK
     assert cm(dev, CM_DELETE, {2: creds[0][7]}, t) == (OK, None)
     assert cm(dev, CM_RP_NEXT) == (NOT_ALLOWED, None)
@@ -485,12 +486,11 @@ def test_enumeration_after_delete_and_store(dev):
     assert cm(dev, CM_CRED_BEGIN, {1: h("rp0.example")}, t)[0] == OK
     make_rk(dev, "rp0.example", b"new", t)
     assert cm(dev, CM_CRED_NEXT) == (NOT_ALLOWED, None)
-    assert {c[6]["id"] for c in creds_of(dev, tok, "rp0.example")} == \
-        {b"u1", b"new"}
+    assert [c[6]["id"] for c in creds_of(dev, tok, "rp0.example")] == \
+        [b"new", b"u0"]
     # deleting the last credential of an RP removes the RP
     for c in creds_of(dev, tok, "rp0.example"):
         assert cm(dev, CM_DELETE, {2: c[7]}, tok) == (OK, None)
-    # (in storage order, which garbage collection may have changed)
     assert {e["id"] for e in all_rps(dev, tok).values()} == \
         {"rp1.example", "rp2.example"}
 
@@ -771,7 +771,7 @@ def test_names_text_checked(dev):
     long = "\u20ac" * 30                           # cut at a boundary
     make_rk(dev, "long.example", b"u", tok, name=long, display=long)
     (c,) = creds_of(dev, tok, "long.example")
-    assert c[6]["name"] == "\u20ac" * 16 and c[6]["displayName"] == "\u20ac" * 13
+    assert c[6]["name"] == "\u20ac" * 16 and c[6]["displayName"] == "\u20ac" * 12
 
 
 @pytest.mark.parametrize("rp,want", [

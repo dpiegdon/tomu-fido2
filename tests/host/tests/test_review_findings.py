@@ -38,7 +38,8 @@ def test_P1_get_next_assertion_hides_protected(dev, order):
         made[cid] = prot
     st, r = ga(dev)                     # no PIN: no UV
     got = gna_ids(dev, st, r)
-    assert sorted(got) == sorted(c for c, p in made.items() if p == 1)
+    # the visible ones, newest first
+    assert got == [c for c, p in made.items() if p == 1][::-1]
     assert r.get(5, 1) == len(got)
 
 

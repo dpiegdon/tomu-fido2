@@ -124,7 +124,7 @@ def test_largest_credman_responses_fit(sim):
         print("credential management response", sub, len(resp))
         if sub == CM_CRED_BEGIN:
             assert len(r[6]["name"].encode()) == 48     # 16 x 3 bytes
-            assert len(r[6]["displayName"].encode()) == 39
+            assert len(r[6]["displayName"].encode()) == 36  # 12 x 3
             assert r[6]["id"] == b"\xff" * 64
 
 

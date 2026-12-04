@@ -40,8 +40,8 @@ class DeviceCrash(Exception):
 # struct rk (store.h): offset, length
 RK_LAYOUT = dict(marker=(0, 4), rp_id_hash=(4, 32), nonce=(36, 32),
                  uid_len=(68, 1), name_len=(69, 1), disp_len=(70, 1),
-                 rp_id_len=(71, 1), rp_id=(72, 32), name=(104, 48),
-                 uid=(152, 64), disp=(216, 40))
+                 rp_id_len=(71, 1), stamp=(72, 4), rp_id=(76, 32),
+                 name=(108, 48), uid=(156, 64), disp=(220, 36))
 
 
 def capacity(rk_pages):
@@ -58,6 +58,7 @@ def rk_fields(raw):
     # disp_len: 6 bits, the top 2 the algorithm (0 ES256, 1 Ed25519)
     f["cred_protect"] = f["rp_id_len"][0] >> 6
     f["alg"] = f["disp_len"][0] >> 6
+    f["stamp"] = struct.unpack("<I", f["stamp"])[0]
     for k in ("uid", "name", "disp", "rp_id"):
         n = f[k + "_len"][0] & (0x3f if k in ("rp_id", "disp") else 0xff)
         f[k] = f[k][:n]

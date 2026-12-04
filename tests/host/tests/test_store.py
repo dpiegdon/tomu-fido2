@@ -201,18 +201,27 @@ def test_power_loss_set_pin_and_reset(tmp_path):
 # ---------------------------------------------------------------------------
 # Resident key store at the store level
 
-def slot_bytes(rp, uid, nonce):
+def slot_bytes(rp, uid, nonce, stamp):
     """struct rk as store.h lays it out."""
     b = struct.pack("<I", RK_VALID) + rp + nonce
     b += bytes([len(uid), 4, 0, 2 | 1 << 6])   # uid, name, display, RP ID
                                                 # (+ credProtect 1)
+    b += struct.pack("<I", stamp)
     b += b"rp".ljust(32, b"\0")
     b += b"name".ljust(48, b"\0")
-    b += uid.ljust(64, b"\0") + b"\0" * 40
+    b += uid.ljust(64, b"\0") + b"\0" * 36
     assert len(b) == 256
     f = rk_fields(b)
     assert f["uid"] == uid and f["nonce"] == nonce and f["rp_id"] == b"rp"
+    assert f["stamp"] == stamp
     return b
+
+
+def next_stamp(d):
+    """The stamp rk_store gives the next credential: one above the
+    highest stored (0 in an empty store)."""
+    return max((rk_fields(raw)["stamp"] + 1 for _, m, raw in d.rk_slots()
+                if m == RK_VALID), default=0)
 
 
 def test_slot_layout():
@@ -298,7 +307,7 @@ def test_power_loss_rk(tmp_path, pages, mode):
             uid = rng.choice(users)
             gen += 1
             nonce = h(b"%s/%d" % (uid, gen))
-            sb = slot_bytes(rp, uid, nonce)
+            sb = slot_bytes(rp, uid, nonce, next_stamp(d))
             attempted.add(sb)
             # 64 words per record, 63 more to wipe a replaced one
             d.powerfail(rng.randrange(0, 200), mode)

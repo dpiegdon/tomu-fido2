@@ -484,8 +484,17 @@ rk_store (struct rk *rk)
      full of copies: storing into it would make that permanent. */
   if (rk_gc ())
     return -2;
+  /* The new credential is the newest: its stamp is above those of all
+     that are stored (CTAP 2.1 returns discoverable credentials newest
+     first).  The record it replaces is still there, so a replacement
+     counts as newly made, as it is (a new key). */
+  rk->stamp = 0;
   while ((p = rk_find (p, NULL)) != NULL)
-    n++;
+    {
+      n++;
+      if (p->stamp >= rk->stamp)
+        rk->stamp = p->stamp + 1;
+    }
   if (n >= rk_capacity ())
     return -1;
 

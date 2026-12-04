@@ -15,7 +15,9 @@
  * byte: nothing lost, nothing altered, nothing deleted or replaced back,
  * no duplicate after a completed operation, stores refused exactly at
  * the capacity, flash rules (hostlib.c) kept, and every operation must
- * terminate with a bounded number of erases.
+ * terminate with a bounded number of erases.  The stamp rk_store gives a
+ * credential must be one above the highest stored, so that the stamps
+ * of the credentials present always follow the order of their making.
  *
  * Usage: storecheck PAGES SEEDS LENGTH [CUTS [MODES [SEED0]]]
  *   CUTS 0  random power losses during random operations
@@ -28,6 +30,7 @@
  * Exits non-zero on the first failures; prints the seed and the history.
  */
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +44,16 @@
 #define NSLOT           (host_rk_pages * 4)
 #define SLOT(i)         ((const struct rk *)(host_flash + 3 * HOST_PAGE) + (i))
 
+/* The stamp of a record kept as bytes. */
+static uint32_t
+stamp_of (const uint8_t *rec)
+{
+  uint32_t v;
+
+  memcpy (&v, rec + offsetof (struct rk, stamp), sizeof (v));
+  return v;
+}
+
 /* ------------------------------------------------------------------ */
 /* The model: the credentials that must be stored                      */
 
@@ -48,6 +61,7 @@ struct cred
 {
   uint8_t rec[256];             /* the slot, as rk_store writes it */
   uint8_t rp, user;
+  unsigned long born;           /* when it was stored, in operations */
 };
 
 struct model
@@ -60,7 +74,7 @@ struct model
 static struct model M;
 static uint64_t op_rng = 1;     /* drives the operations, not the flash */
 static unsigned cap;
-static unsigned long n_checks, n_branches, n_ops;
+static unsigned long n_checks, n_branches, n_ops, n_born;
 static unsigned long max_erases_op, max_writes_op, sum_erases, sum_cred_ops;
 static long fails;
 static int dups_seen, cur_seed;
@@ -117,9 +131,9 @@ fail (const char *fmt, ...)
           unsigned i;
           for (i = 0; i < NSLOT; i++)
             printf ("  slot %2u: marker %08x nonce %02x%02x "
-                    "level %d alg %d%s\n", i, SLOT (i)->marker,
+                    "level %d alg %d stamp %u%s\n", i, SLOT (i)->marker,
                     SLOT (i)->nonce[0], SLOT (i)->nonce[1],
-                    SLOT (i)->cred_protect, SLOT (i)->alg,
+                    SLOT (i)->cred_protect, SLOT (i)->alg, SLOT (i)->stamp,
                     rk_find (i ? SLOT (i) - 1 : NULL, NULL) == SLOT (i)
                     ? " valid" : "");
         }
@@ -174,6 +188,8 @@ make_rk (struct op *o, int rp, int user)
     r->rp_id[i] = 'a' + rnd (26);
   r->cred_protect = 1 + rnd (3);
   r->alg = rnd (2);             /* RK_ES256 or RK_ED25519 */
+  /* rk_store sets the stamp, whatever the caller left there. */
+  r->stamp = rnd (2) ? (uint32_t)orand () : 0;
   o->rp = rp;
   o->user = user;
   memcpy (o->nonce, r->nonce, 32);
@@ -345,14 +361,28 @@ resolve (struct obs *O, uint64_t opt, int allow_dup, const char *ctx)
         N.c[N.n++] = M.c[i];
     }
   M = N;
+  /* What is stored is ordered by stamp as it was made (the stamps are
+     compared with the store above, byte for byte). */
+  for (i = 0; i < M.n; i++)
+    for (j = 0; j < M.n; j++)
+      if (M.c[i].born < M.c[j].born
+          && stamp_of (M.c[i].rec) >= stamp_of (M.c[j].rec))
+        fail ("%s: stamps out of order", ctx);
 }
 
+/* The record rk_store must write for O: marked valid, stamped one above
+   the highest stamp stored (0 in an empty store). */
 static void
 expected_rec (const struct op *o, uint8_t *rec)
 {
   struct rk t = o->rk;
+  int i;
 
   t.marker = RK_VALID;
+  t.stamp = 0;
+  for (i = 0; i < M.n; i++)
+    if (stamp_of (M.c[i].rec) >= t.stamp)
+      t.stamp = stamp_of (M.c[i].rec) + 1;
   memcpy (rec, &t, 256);
 }
 
@@ -363,6 +393,7 @@ step (struct op *o, long cut, int mode)
   struct obs O;
   char ctx[64];
   uint64_t opt = 0;
+  uint8_t rec[256];
   int ret = 0, st, i, full, done, maybe;
 
   st = run (o, cut, mode, &ret);
@@ -411,6 +442,8 @@ step (struct op *o, long cut, int mode)
       maybe = st != 0 || ret == -2;
       if (done || maybe)
         {
+          /* Stamped before the credential it replaces goes. */
+          expected_rec (o, rec);
           for (i = 0; i < M.n; i++)
             if (M.c[i].rp == o->rp && M.c[i].user == o->user)
               {
@@ -421,7 +454,8 @@ step (struct op *o, long cut, int mode)
               }
           if (M.n < MAXC && (!full || st))
             {
-              expected_rec (o, M.c[M.n].rec);
+              memcpy (M.c[M.n].rec, rec, 256);
+              M.c[M.n].born = ++n_born;
               M.c[M.n].rp = o->rp;
               M.c[M.n].user = o->user;
               if (maybe)

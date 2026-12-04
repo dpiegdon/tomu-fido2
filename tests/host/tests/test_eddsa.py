@@ -183,7 +183,7 @@ def test_resident_and_next_assertion(dev):
             break
         st, r = dev.cbor(GNA)
         assert st == OK
-    assert sorted(seen) == sorted(made)
+    assert seen == list(made)[::-1]         # newest first
     assert dev.cbor(GNA)[0] == NOT_ALLOWED
     # by ID as well
     for cid, (alg, pub, _) in made.items():
@@ -485,10 +485,10 @@ def test_record(dev):
     """A resident EdDSA credential is stored with the algorithm bits 1
     next to the display name length; ES256 ones keep 0, as before."""
     for alg, user in [(-8, b"ed"), (-7, b"es")]:
-        make(dev, alg, rk=True, user=user, display="D" * 40)
+        make(dev, alg, rk=True, user=user, display="D" * 36)
     recs = {rk_fields(s)["uid"]: rk_fields(s)
             for _, m, s in dev.rk_slots() if m == RK_VALID}
     assert recs[b"ed"]["alg"] == 1 and recs[b"es"]["alg"] == 0
-    assert recs[b"ed"]["disp"] == b"D" * 40
-    assert recs[b"ed"]["disp_len"][0] == 40 | 1 << 6
-    assert recs[b"es"]["disp_len"][0] == 40
+    assert recs[b"ed"]["disp"] == b"D" * 36
+    assert recs[b"ed"]["disp_len"][0] == 36 | 1 << 6
+    assert recs[b"es"]["disp_len"][0] == 36

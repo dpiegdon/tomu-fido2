@@ -470,7 +470,7 @@ def test_rk_names_truncated_utf8(dev):
     assert name.startswith(u["name"]) and len(u["name"].encode()) <= 48
     assert len(u["name"].encode()) == 48
     assert disp.startswith(u["displayName"])
-    assert len(u["displayName"].encode()) <= 40
+    assert len(u["displayName"].encode()) == 34     # RK_DISP_MAX is 36
 
 
 # ---------------------------------------------------------------------------

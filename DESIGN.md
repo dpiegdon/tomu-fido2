@@ -98,7 +98,7 @@ without a directory are in `src/`.
 * Once a PIN is set, it is required to make credentials and to use
   discoverable credentials (allowList-less GetAssertion).  User name and
   display name are returned only after PIN verification.
-* Stored user name is truncated to 48 bytes, displayName to 40 bytes,
+* Stored user name is truncated to 48 bytes, displayName to 36 bytes,
   never inside a character; user ID up to 64 bytes.  Names that are not
   valid UTF-8 or contain control characters (C0, DEL) are not stored.  A
   resident credential whose RP ID is not valid UTF-8 or contains control
@@ -114,10 +114,17 @@ without a directory are in `src/`.
 * One global signature counter for all credentials.  Flash stores an
   upper bound which moves 64 ahead at a time, so the counter jumps by up
   to 64 when the key is replugged.
+* Discoverable credentials come newest first, as CTAP 2.1 prescribes:
+  getAssertion returns the credential made last, and
+  authenticatorGetNextAssertion the others in the order of their
+  making, newest to oldest.  Registering an account again makes a new
+  credential, which then comes first.  Credential management lists the
+  passkeys of a relying party in the same order (CTAP sets no order
+  there) and the relying parties in no particular order.
 * authenticatorGetNextAssertion works for 30 s after the request and
-  until another message is processed; assertions come in storage order,
-  and only the first one carries an hmac-secret output.  The same holds
-  for the GetNext sub-commands of credential management.
+  until another message is processed; only the first assertion carries
+  an hmac-secret output.  The same holds for the GetNext sub-commands of
+  credential management.
 * Credential management needs the PIN for everything, even for the
   number of stored passkeys; without a PIN set it is refused (but see
   Security: a PIN can be set with one touch).  Wrong
@@ -472,7 +479,8 @@ after flashing.
   and about 1.7 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
   1.5 KiB, of which 0.7 KiB constants; curve arithmetic 2.3 KiB, of
   which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
-  tokens 440 bytes; PIN protocol 2 648 bytes).  The header's erase masks are
+  tokens 440 bytes; PIN protocol 2 664 bytes; returning credentials
+  newest first 56 bytes).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
@@ -482,14 +490,26 @@ after flashing.
   resident credential slot (256 bytes, `struct rk`): marker, RP ID hash,
   nonce, the lengths of user ID, name, display name and RP ID (the RP ID
   length shares its byte with the 2-bit credProtect level, the display
-  name length with the 2-bit algorithm: 0 ES256, 1 EdDSA), RP ID (32),
-  name (48), user ID (64), display name (40).  A slot whose
+  name length with the 2-bit algorithm: 0 ES256, 1 EdDSA), stamp (4),
+  RP ID (32), name (48), user ID (64), display name (36).  A slot whose
   lengths are out of range or whose algorithm is 2 or 3 (damaged flash)
-  counts as dead everywhere.  Slots written by versions without EdDSA
-  have algorithm 0 and are ES256 credentials as before.
-  **This format changed with credential management** (the slot held the
-  full 64-byte credential ID and no RP ID before); flashing erases the
-  storage anyway, so there is nothing to convert.  Deleting a credential
+  counts as dead everywhere.  The format changes when a new version needs
+  it: flashing erases the storage, so there is never anything to convert.
+  The stamp gives the order of creation: `rk_store` gives a new
+  credential one more than the highest stamp stored (0 in an empty
+  store), counting the one it replaces, which is still there then.  So
+  of any two credentials present, the one made later has the higher
+  stamp, after power losses and collections too (a copy keeps its
+  stamp; an interrupted replacement leaves the old credential with the
+  lower one).  It counts nothing else, is not the signature counter,
+  needs no write of its own and never leaves the key.  32 bits do not
+  run out: a registration raises the highest stamp by one at most, and
+  the flash wears out long before (see below).
+  Discovery and credential management order slots by stamp and, for
+  equal stamps (the copies an interrupted collection leaves, or damaged
+  flash), by address: a strict order, so every valid slot comes exactly
+  once and numberOfCredentials always matches what getNextAssertion
+  returns.  Deleting a credential
   clears its marker (one word: a power loss leaves it either valid or
   dead) and then overwrites the rest of the record with zeros, the
   second programming of each word since the page was erased (EFM32
@@ -624,7 +644,11 @@ after flashing.
   multiplication do not add to it: sending one needs about 200 bytes
   below `compute_kP`, the arithmetic below it more.  The enumeration state of
   getNextAssertion and credential management is shared (40 bytes); it
-  points at a slot in flash.  That area is
+  points at the slot returned last, and each step scans the store for
+  the newest credential older than that one, so the order needs no RAM.
+  The store can not change during an enumeration: every other CTAP2
+  message ends it, and nothing else writes to the store (U2F stores
+  nothing there; a power cycle ends the enumeration too).  That area is
   overwritten after every request.  Request and response buffers are 1025 and
   576 bytes.  Stack sizes and depths are listed in `tomu-fido2.ld`; RAM is
   full, so anything that needs more stack has to take it from somewhere.

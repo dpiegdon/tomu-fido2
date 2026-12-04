@@ -589,6 +589,7 @@ def t_resident_hmac(k, S):
                              on_keepalive=k.ka("passkey login"))
     assert a.number_of_credentials == 2, a.number_of_credentials
     uid = a.user["id"]
+    assert uid == b"bob", "passkeys not newest first"
     cid, pub = S["users"][uid]
     assert a.credential["id"] == cid
     check_assertion(a, cdh, pub, UP | ED)
@@ -599,7 +600,7 @@ def t_resident_hmac(k, S):
 
     b = k.ctap.get_next_assertion()
     other = b.user["id"]
-    assert {uid, other} == set(S["users"]), "second account missing"
+    assert other == b"alice", "second account missing"
     check_assertion(b, cdh, S["users"][other][1], UP)
     S["ctr"] = b.auth_data.counter
 

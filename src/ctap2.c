@@ -1496,18 +1496,24 @@ hmac_secret (const struct req *r, const uint8_t *cred_id,
 #define STEP_HIDE       2       /* skip credProtect 2 and 3 (no UV) */
 
 /*
- * Stored credentials in storage order.  The slot after P (NULL: the
- * first) which is valid and, with HASH, belongs to that RP, filtered as
- * MODE says.
+ * Stored credentials, newest first (CTAP 2.1, 6.2.2 step 12; credential
+ * management uses the same order).  The newest valid slot made before P
+ * (NULL: the newest of all) which, with HASH, belongs to that RP,
+ * filtered as MODE says.  rk_newer () orders all slots strictly, so each
+ * comes exactly once, whatever the stamps hold.  No state but P: the
+ * store is scanned again for every step.
  */
 static const struct rk *
 rk_step (const struct rk *p, const uint8_t *hash, uint8_t mode)
 {
-  while ((p = rk_find (p, hash)) != NULL
-         && (((mode & STEP_RPS) && rk_find (NULL, p->rp_id_hash) != p)
-             || ((mode & STEP_HIDE) && rk_protect (p) > 1)))
-    ;
-  return p;
+  const struct rk *q = NULL, *best = NULL;
+
+  while ((q = rk_find (q, hash)) != NULL)
+    if (!((mode & STEP_RPS) && rk_find (NULL, q->rp_id_hash) != q)
+        && !((mode & STEP_HIDE) && rk_protect (q) > 1)
+        && (!p || rk_newer (p, q)) && (!best || rk_newer (q, best)))
+      best = q;
+  return best;
 }
 
 /* Count what rk_step () goes through; *FIRST is set to the first one if

@@ -75,7 +75,7 @@ int ctr_next (void);
  */
 #define RK_UID_MAX      64
 #define RK_NAME_MAX     48
-#define RK_DISP_MAX     40
+#define RK_DISP_MAX     36
 #define RK_RP_ID_MAX    32      /* RP IDs are truncated as CTAP 2.1 says */
 
 struct rk
@@ -86,13 +86,15 @@ struct rk
   uint8_t uid_len;
   uint8_t name_len;
   uint8_t disp_len : 6;         /* up to RK_DISP_MAX */
-  /* RK_ES256 or RK_ED25519; others make the slot invalid.  Records of
-     versions without Ed25519 have 0 there. */
+  /* RK_ES256 or RK_ED25519; others make the slot invalid. */
   uint8_t alg : 2;
   uint8_t rp_id_len : 6;        /* up to RK_RP_ID_MAX */
   /* credProtect level 1..3; 0 (never written) makes the slot invalid.
      Set by the firmware from a checked value, not host data as such. */
   uint8_t cred_protect : 2;
+  /* Order of creation: set by rk_store above that of every credential
+     stored then.  Never leaves the key. */
+  uint32_t stamp;
   uint8_t rp_id[RK_RP_ID_MAX];  /* for credential management only */
   uint8_t name[RK_NAME_MAX];
   uint8_t uid[RK_UID_MAX];
@@ -110,13 +112,18 @@ _Static_assert (RK_DISP_MAX < 64, "disp_len has 6 bits");
    any RP). */
 const struct rk *rk_find (const struct rk *prev, const uint8_t *rp_id_hash);
 /* Store RK, replacing a credential of the same RP and user.  The marker
-   is set by this function.  Returns 0, -1 when the store is full, -2 if
-   the record does not read back. */
+   and the stamp are set by this function.  Returns 0, -1 when the store
+   is full, -2 if the record does not read back. */
 int rk_store (struct rk *rk);
 /* credProtect level of a stored credential, 1..3 (0 is an invalid slot). */
 #define rk_protect(p) ((p)->cred_protect)
 /* Is the stored credential an Ed25519 one? */
 #define rk_ed25519(p) ((p)->alg == RK_ED25519)
+/* Was the stored credential A made after B?  Slots of equal stamp (the
+   copies an interrupted garbage collection leaves, or damaged flash) are
+   ordered by address, so that this is a strict order of all slots. */
+#define rk_newer(a, b) ((a)->stamp > (b)->stamp \
+                        || ((a)->stamp == (b)->stamp && (a) > (b)))
 /* Garbage collection; call before deleting credentials, so that no
    credential is left twice by an interrupted earlier collection.
    Returns 0, or -1 if worn out flash stopped it. */
