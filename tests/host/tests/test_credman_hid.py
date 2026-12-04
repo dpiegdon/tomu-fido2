@@ -25,7 +25,9 @@ PIN = "1234"
 
 
 @pytest.fixture
-def sim(tmp_path):
+def sim(tmp_path, proto):
+    """The HID-level simulator; every test runs with PIN protocol 1 and
+    with 2."""
     s = HidSim(str(tmp_path))
     s.touch_always()
     yield s
@@ -36,8 +38,8 @@ def setup_creds(sim, accounts):
     """Set the PIN and make resident credentials; returns (ctap, token,
     {credential ID: (rp, user)})."""
     ctap = Ctap2(sim.device())
-    ClientPin(ctap).set_pin(PIN)
-    pin = lambda: ClientPin(ctap).get_pin_token(PIN)   # one per request
+    ClientPin(ctap, PP).set_pin(PIN)
+    pin = lambda: ClientPin(ctap, PP).get_pin_token(PIN)   # one per request
     made = {}
     for rp, user in accounts:
         cdh = rand()
@@ -45,7 +47,7 @@ def setup_creds(sim, accounts):
                                                      "name": user.decode()},
                                    [ES256], options={"rk": True},
                                    pin_uv_param=pin_auth(pin, cdh),
-                                   pin_uv_protocol=1)
+                                   pin_uv_protocol=PP.VERSION)
         made[bytes(att.auth_data.credential_data.credential_id)] = (rp, user)
     return ctap, pin(), made
 
@@ -105,15 +107,15 @@ def test_largest_credman_responses_fit(sim):
     buffer."""
     dev = sim.device()
     ctap = Ctap2(dev)
-    ClientPin(ctap).set_pin(PIN)
-    tok = ClientPin(ctap).get_pin_token(PIN)
+    ClientPin(ctap, PP).set_pin(PIN)
+    tok = ClientPin(ctap, PP).get_pin_token(PIN)
     long = "€" * 100
     rp = "r" * 100
     cdh = rand()
     p = mc_params(rp=rp, rk=True, user=b"\xff" * 64, name=long,
                   display=long, cdh=cdh, pin_auth=pin_auth(tok, cdh))
     assert dev.call(CTAPHID.CBOR, bytes([MC]) + cbor.encode(p))[0] == OK
-    tok = ClientPin(ctap).get_pin_token(PIN)    # the touch used it up
+    tok = ClientPin(ctap, PP).get_pin_token(PIN)    # the touch used it up
     for sub, params in ((CM_RP_BEGIN, None), (CM_CRED_BEGIN, {1: h(rp)})):
         resp = dev.call(CTAPHID.CBOR, bytes([CM]) + cbor.encode(
             cm_params(sub, params, tok)))
@@ -307,8 +309,8 @@ def test_u2f_honours_kinds_and_revocation(sim):
     from fido2.ctap1 import ApduError, Ctap1
     dev = sim.device()
     ctap, u = Ctap2(dev), Ctap1(dev)
-    ClientPin(ctap).set_pin(PIN)
-    tok = lambda: ClientPin(ctap).get_pin_token(PIN)    # one per request
+    ClientPin(ctap, PP).set_pin(PIN)
+    tok = lambda: ClientPin(ctap, PP).get_pin_token(PIN)    # one per request
     app = h("u2f.example")
 
     def make(rk, prot, user):
@@ -318,7 +320,7 @@ def test_u2f_honours_kinds_and_revocation(sim):
                                    {"id": user}, [ES256], extensions=ext,
                                    options={"rk": rk} if rk else None,
                                    pin_uv_param=pin_auth(tok, cdh),
-                                   pin_uv_protocol=1)
+                                   pin_uv_protocol=PP.VERSION)
         return bytes(att.auth_data.credential_data.credential_id)
 
     def u2f_status(kh):
@@ -353,16 +355,16 @@ def test_first_pin_waits_for_touch(tmp_path):
         s.touch_never()
         ctap = Ctap2(s.device())
         with pytest.raises(CtapError) as e:
-            ClientPin(ctap).set_pin(PIN)
+            ClientPin(ctap, PP).set_pin(PIN)
         assert e.value.code == USER_ACTION_TIMEOUT
         assert not ctap.get_info().options["clientPin"]
         s.touch_after(5)
         k0 = len(s.keepalives())
-        ClientPin(ctap).set_pin(PIN)
+        ClientPin(ctap, PP).set_pin(PIN)
         assert [st for _, st in s.keepalives()[k0:]].count(2) >= 5
         assert ctap.get_info().options["clientPin"]
         # changing it needs no touch
         s.touch_never()
-        ClientPin(ctap).change_pin(PIN, "5678")
+        ClientPin(ctap, PP).change_pin(PIN, "5678")
     finally:
         s.stop()

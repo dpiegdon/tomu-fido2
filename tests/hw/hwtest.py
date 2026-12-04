@@ -20,7 +20,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 19 touches, 3 replugs.
+Takes about five minutes: 20 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in ../host/
                                 (developers; needs "make test" first)
@@ -41,7 +41,7 @@ from cryptography import x509
 from fido2.ctap import CtapError
 from fido2.ctap1 import Ctap1, ApduError
 from fido2.ctap2 import Ctap2, ClientPin, CredentialManagement
-from fido2.ctap2.pin import PinProtocolV1
+from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
 from fido2.hid import CtapHidDevice, list_descriptors, open_connection
 from fido2.webauthn import AuthenticatorData
 
@@ -69,6 +69,7 @@ MANUAL_PAUSE = 0.5
 ES256 = [{"type": "public-key", "alg": -7}]
 EDDSA = [{"type": "public-key", "alg": -8}]
 PP = PinProtocolV1()
+PP2 = PinProtocolV2()
 PIN1, PIN2 = "1234", "tomu-4711"
 P_MC, P_GA, P_CM = (ClientPin.PERMISSION.MAKE_CREDENTIAL,
                     ClientPin.PERMISSION.GET_ASSERTION,
@@ -313,15 +314,17 @@ class Key:
         r = self.pin.get_pin_retries()
         return r[0] if isinstance(r, tuple) else r
 
-    def shared(self):
-        ka = self.ctap.client_pin(1, 2)[1]
-        return PP.encapsulate(ka)
+    def shared(self, pp=PP):
+        ka = self.ctap.client_pin(pp.VERSION, 2)[1]
+        return pp.encapsulate(ka)
 
-    def hmac_ext(self, salt):
-        ka, s = self.shared()
-        enc = PP.encrypt(s, salt)
-        ext = {"hmac-secret": {1: ka, 2: enc, 3: PP.authenticate(s, enc)}}
-        return ext, (lambda out: PP.decrypt(s, out))
+    def hmac_ext(self, salt, pp=PP):
+        ka, s = self.shared(pp)
+        enc = pp.encrypt(s, salt)
+        ext = {"hmac-secret": {1: ka, 2: enc, 3: pp.authenticate(s, enc)}}
+        if pp.VERSION != 1:
+            ext["hmac-secret"][4] = pp.VERSION
+        return ext, (lambda out: pp.decrypt(s, out))
 
     def set_first_pin(self, pin):
         """setPIN as ClientPin.set_pin does it, but showing the touch the
@@ -333,9 +336,9 @@ class Key:
                              on_keepalive=self.ka("set the first PIN",
                                                   "red and green LEDs blink"))
 
-    def pin_auth(self, token, cdh):
-        return {"pin_uv_param": PP.authenticate(token, cdh),
-                "pin_uv_protocol": 1}
+    def pin_auth(self, token, cdh, pp=PP):
+        return {"pin_uv_param": pp.authenticate(token, cdh),
+                "pin_uv_protocol": pp.VERSION}
 
     def token(self, S, perm=None):
         """A new PIN token, as clients get one for each request (a token
@@ -434,7 +437,7 @@ def t_info(k, S):
     assert "hmac-secret" in i.extensions and "credProtect" in i.extensions
     assert bytes(i.aaguid) == AAGUID
     assert i.options.get("rk") is True and i.options.get("up") is True
-    assert i.pin_uv_protocols == [1]
+    assert i.pin_uv_protocols == [2, 1]
     assert i.max_msg_size == 1024
     assert [a["alg"] for a in i.algorithms] == [-7, -8], i.algorithms
 
@@ -665,6 +668,34 @@ def t_pin_token(k, S):
     assert k.retries() == 8
 
 
+def t_pin_protocol2(k, S):
+    """PIN/UV auth protocol 2 (HKDF, random IVs, 32-byte MACs): a token,
+    a login with hmac-secret, credential management."""
+    # python-fido2 on its own chooses protocol 2, the newest both know
+    assert ClientPin(k.ctap).protocol.VERSION == 2
+    cp = ClientPin(k.ctap, PP2)
+    assert cp.get_pin_retries()[0] == 8
+    tok = cp.get_pin_token(S["pin"], P_GA, RP)
+    cid, pub = S["users"][S["hs_uid"]]
+    cdh = rand()
+    # a protocol 2 token does not work as protocol 1 (refused at once)
+    expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, RP, cdh,
+                 allow_list=[cred(cid)], **k.pin_auth(tok, cdh))
+    ext, dec = k.hmac_ext(S["salt"], PP2)
+    a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)], extensions=ext,
+                             on_keepalive=k.ka("login with PIN protocol 2"),
+                             **k.pin_auth(tok, cdh, PP2))
+    check_assertion(a, cdh, pub, UP | UV | ED)
+    S["ctr"] = a.auth_data.counter
+    out = a.auth_data.extensions["hmac-secret"]
+    assert len(out) == 16 + 32, "no IV before the hmac-secret output"
+    assert dec(out) == S["hs_out_uv"], \
+        "hmac-secret output differs from protocol 1's"
+    cm = CredentialManagement(k.ctap, PP2, cp.get_pin_token(S["pin"], P_CM))
+    assert cm.get_metadata()[1] == 2
+    assert k.retries() == 8
+
+
 def t_pin_change_block(k, S):
     old = k.token(S)
     k.pin.change_pin(PIN1, PIN2)
@@ -850,6 +881,7 @@ STEPS = [
     ("PIN: set (with a touch), wrong PIN counted, PIN required", t_pin_set),
     ("PIN: verified login, names, separate secret", t_pin_use),
     ("PIN token: one site, used up by a touch", t_pin_token),
+    ("PIN protocol 2: token, login with hmac-secret, list", t_pin_protocol2),
     ("PIN: change, three wrong tries block", t_pin_change_block),
     ("power cycle: counter, PIN, passkeys, secret kept", t_persistence),
     ("passkeys: list with PIN, delete one (revoked)", t_credman),

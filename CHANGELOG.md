@@ -27,6 +27,22 @@
   management; deleting a passkey in chrome://settings/securityKeys more
   than 10 minutes after entering the PIN fails (open the page again).
   Costs 440 bytes of flash and 40 bytes of the CTAPHID thread's stack.
+- PIN/UV auth protocol 2 of CTAP 2.1 besides protocol 1, for the PIN,
+  PIN tokens, makeCredential, getAssertion, credential management and
+  hmac-secret: keys derived with HKDF, a random IV before every
+  ciphertext, 32-byte MACs.  getInfo lists the protocols as [2, 1];
+  Chromium, Firefox, OpenSSH and `fido2-token` (libfido2) and
+  python-fido2 now use protocol 2.  A token works only with the
+  protocol it was handed out with.  hmac-secret outputs are the same
+  with either protocol, so secrets derived before stay valid.
+  makeCredential and getAssertion with a pinUvAuthParam answer an
+  unknown pinUvAuthProtocol with CTAP1_ERR_INVALID_PARAMETER and a
+  missing one with CTAP2_ERR_MISSING_PARAMETER, as CTAP 2.1 says (both
+  were CTAP2_ERR_PIN_AUTH_INVALID); clientPIN and credential management
+  take protocol 0 for an unknown one (it was
+  CTAP2_ERR_MISSING_PARAMETER).
+  Costs 648 bytes of flash, no RAM, and 16 bytes of the CTAPHID
+  thread's stack depth (within the stack it has).
 
 ## 1.0.1
 

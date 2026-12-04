@@ -1,8 +1,9 @@
 /*
- * aes.c - small AES-256-CBC (zero IV) for the CTAP2 PIN protocol
+ * aes.c - small AES-256-CBC for the CTAP2 PIN protocols
  *
- * Size-optimised, byte-oriented implementation.  Only what PIN protocol 1
- * and hmac-secret need: whole blocks, in place, all-zero IV.
+ * Size-optimised, byte-oriented implementation.  Only what PIN protocols
+ * 1 and 2 and hmac-secret need: whole blocks, in place, with the all-zero
+ * IV of protocol 1 or a given one (protocol 2).
  *
  * Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
  *
@@ -204,14 +205,19 @@ crypt_block (const uint8_t *rk, uint8_t *s, int decrypt)
 }
 
 void
-aes256_cbc (const uint8_t *key, uint8_t *data, unsigned len, int decrypt)
+aes256_cbc (const uint8_t *key, const uint8_t *iv, uint8_t *data,
+            unsigned len, int decrypt)
 {
   uint8_t rk[16 * (NR + 1)];
   uint8_t prev[16], cur[16];
   unsigned i;
 
   expand_key (rk, key);
-  memset (prev, 0, sizeof (prev));
+  /* IV may lie just before DATA: copied before DATA changes. */
+  if (iv)
+    memcpy (prev, iv, sizeof (prev));
+  else
+    memset (prev, 0, sizeof (prev));
 
   for (; len >= 16; len -= 16, data += 16)
     {

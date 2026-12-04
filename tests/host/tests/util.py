@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature, encode_dss_signature)
 from fido2 import cbor
-from fido2.ctap2.pin import PinProtocolV1
+from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
 from fido2.webauthn import AuthenticatorData
 
 # Commands
@@ -91,7 +91,7 @@ def mc_params(rp="example.com", user=b"user1", cdh=None, rk=None, uv=None,
         p[7] = opt
     if pin_auth is not None:
         p[8] = pin_auth
-        p[9] = 1 if pin_proto is None else pin_proto
+        p[9] = PP.VERSION if pin_proto is None else pin_proto
     return p
 
 
@@ -111,7 +111,7 @@ def ga_params(rp="example.com", allow=None, cdh=None, up=None, uv=None,
         p[5] = opt
     if pin_auth is not None:
         p[6] = pin_auth
-        p[7] = 1 if pin_proto is None else pin_proto
+        p[7] = PP.VERSION if pin_proto is None else pin_proto
     return p
 
 
@@ -205,13 +205,43 @@ def check_ga(resp, rp, cdh, pub, flags):
 
 
 # ---------------------------------------------------------------------------
-# PIN protocol 1, host side: fido2's own implementation.
+# PIN/UV auth protocol, host side: fido2's own implementations.
 
-PP = PinProtocolV1()
+PROTOCOLS = {1: PinProtocolV1, 2: PinProtocolV2}
+
+
+class Protocol:
+    """The PIN/UV auth protocol the helpers below use (PP): 1, unless a
+    test selects another one with the `proto` fixture (conftest.py) or
+    PP.use ().  Behaves as fido2's PinProtocolV1 / V2 (VERSION, encrypt,
+    authenticate, ...), so it can be handed to fido2's ClientPin and
+    CredentialManagement."""
+
+    def __init__(self, version=1):
+        self.use(version)
+
+    def use(self, version):
+        self.impl = PROTOCOLS[version]()
+
+    def __getattr__(self, name):
+        return getattr(self.impl, name)
+
+    @property
+    def MAC_LEN(self):
+        """Length of pinUvAuthParam and saltAuth."""
+        return 16 if self.VERSION == 1 else 32
+
+    @property
+    def IV_LEN(self):
+        """Length of the IV before every ciphertext."""
+        return 0 if self.VERSION == 1 else 16
+
+
+PP = Protocol()
 
 
 def key_agreement(d):
-    st, r = d.cbor(CPIN, {1: 1, 2: 2})
+    st, r = d.cbor(CPIN, {1: PP.VERSION, 2: 2})
     assert st == OK, hex(st)
     assert set(r.keys()) == {1}
     k = r[1]
@@ -236,8 +266,8 @@ def pad_pin(pin, size=64):
 def set_pin(d, pin):
     ka, s = shared(d)
     enc = PP.encrypt(s, pad_pin(pin))
-    st, _ = d.cbor(CPIN, {1: 1, 2: 3, 3: ka, 4: PP.authenticate(s, enc),
-                          5: enc})
+    st, _ = d.cbor(CPIN, {1: PP.VERSION, 2: 3, 3: ka,
+                          4: PP.authenticate(s, enc), 5: enc})
     return st
 
 
@@ -245,7 +275,7 @@ def change_pin(d, old, new):
     ka, s = shared(d)
     enc = PP.encrypt(s, pad_pin(new))
     phe = pin_hash_enc(s, old)
-    st, _ = d.cbor(CPIN, {1: 1, 2: 4, 3: ka,
+    st, _ = d.cbor(CPIN, {1: PP.VERSION, 2: 4, 3: ka,
                           4: PP.authenticate(s, enc + phe), 5: enc, 6: phe})
     return st
 
@@ -254,7 +284,7 @@ def get_token(d, pin, perm=None, rp=None):
     """(status, token or None): getPINToken (5); with PERM,
     getPinUvAuthTokenUsingPinWithPermissions (9), with rpId RP if given."""
     ka, s = shared(d)
-    p = {1: 1, 2: 5, 3: ka, 6: pin_hash_enc(s, pin)}
+    p = {1: PP.VERSION, 2: 5, 3: ka, 6: pin_hash_enc(s, pin)}
     if perm is not None:
         p[2], p[9] = 9, perm
     if rp is not None:
@@ -263,13 +293,14 @@ def get_token(d, pin, perm=None, rp=None):
     if st:
         return st, None
     assert set(r.keys()) == {2}
+    assert len(r[2]) == 32 + PP.IV_LEN
     tok = PP.decrypt(s, r[2])
     assert len(tok) == 32
     return st, tok
 
 
 def retries(d):
-    st, r = d.cbor(CPIN, {1: 1, 2: 1})
+    st, r = d.cbor(CPIN, {1: PP.VERSION, 2: 1})
     assert st == OK
     assert set(r.keys()) == {3}
     return r[3]
@@ -305,6 +336,8 @@ def hmac_ext(d, salts, extra=None):
     salt = b"".join(salts)
     enc = PP.encrypt(s, salt)
     inner = {1: ka, 2: enc, 3: PP.authenticate(s, enc)}
+    if PP.VERSION != 1:
+        inner[4] = PP.VERSION
     if extra:
         inner.update(extra)
     return {"hmac-secret": inner}, (lambda out: PP.decrypt(s, out))
@@ -314,9 +347,10 @@ def hmac_ext(d, salts, extra=None):
 # Credential management (prototype 0x41), built by hand so that tests can
 # get every field wrong.
 
-def cm_params(sub, params=None, token=None, auth=None, proto=1):
+def cm_params(sub, params=None, token=None, auth=None, proto="PP"):
     """Request map; with TOKEN (a token, or a Pin), pinUvAuthParam is
-    LEFT(HMAC(token, sub || cbor(params)), 16)."""
+    authenticate (token, sub || cbor(params)) of PP; PROTO is
+    pinUvAuthProtocol ("PP": PP's, None: absent)."""
     if callable(token):
         token = token()
     p = {1: sub}
@@ -329,7 +363,7 @@ def cm_params(sub, params=None, token=None, auth=None, proto=1):
     if auth is not None:
         p[4] = auth
         if proto is not None:
-            p[3] = proto
+            p[3] = PP.VERSION if proto == "PP" else proto
     return p
 
 

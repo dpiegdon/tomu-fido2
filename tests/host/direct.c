@@ -506,10 +506,20 @@ main (int argc, char **argv)
         case 'X':
           store_op (data, len);
           break;
-        case 'E':               /* key 32 | decrypt 1 | data */
+        case 'E':               /* key 32 | decrypt 1 | data (zero IV) */
           memcpy (resp, data + 33, len - 33);
-          aes256_cbc (data, resp, len - 33, data[32]);
+          aes256_cbc (data, NULL, resp, len - 33, data[32]);
           reply (0, resp, len - 33);
+          break;
+        case 'V':               /* key 32 | IV 16 | decrypt 1 | data */
+          memcpy (resp, data + 49, len - 49);
+          aes256_cbc (data, data + 32, resp, len - 49, data[48]);
+          reply (0, resp, len - 49);
+          break;
+        case 'F':               /* PIN protocol 1 | Z 32 -> the shared
+                                   secret, HMAC key || AES key */
+          ctap2_test_kdf (data[0], data + 1, resp);
+          reply (0, resp, 64);
           break;
         case 'H':               /* 'h' data -> sha256; 'm' key32 data;
                                    's' data -> sha512 */

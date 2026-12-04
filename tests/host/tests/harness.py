@@ -254,8 +254,15 @@ class Direct:
         return self._op(b"X", b"d")
 
     # -- primitives -------------------------------------------------------
-    def aes(self, key, data, decrypt):
-        return self._op(b"E", key + bytes([decrypt]) + data)
+    def aes(self, key, data, decrypt, iv=None):
+        if iv is None:
+            return self._op(b"E", key + bytes([decrypt]) + data)
+        return self._op(b"V", key + iv + bytes([decrypt]) + data)
+
+    def pin_kdf(self, proto, z):
+        """The shared secret of PIN protocol PROTO for the ECDH x
+        coordinate Z, as the firmware derives it: HMAC key || AES key."""
+        return self._op(b"F", bytes([proto]) + z)
 
     def sha256(self, data):
         return self._op(b"H", b"h" + data)

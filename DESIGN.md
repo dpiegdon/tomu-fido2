@@ -8,11 +8,12 @@ without a directory are in `src/`.
 ## Features
 
 * CTAP 2.0 over USB HID: authenticatorMakeCredential, GetAssertion,
-  GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1: set, change,
-  getPINToken, retries) and Reset.  PIN tokens as in CTAP 2.1, with
+  GetNextAssertion, GetInfo, ClientPIN (set, change, getPINToken,
+  retries) and Reset.  PIN tokens as in CTAP 2.1, with
   permissions and bound to one relying party
-  (getPinUvAuthTokenUsingPinWithPermissions, option `pinUvAuthToken`;
-  see "Behaviour and limits").
+  (getPinUvAuthTokenUsingPinWithPermissions, option `pinUvAuthToken`),
+  and both PIN/UV auth protocols of CTAP 2.1, 1 and 2 (see "Behaviour
+  and limits").
 * **Setting the first PIN needs a touch** (not in CTAP: see Security).
   Programs do not ask for this touch, since no other key needs it: when
   you set a PIN, both LEDs blink and the key waits up to 30 s for you to
@@ -172,8 +173,59 @@ without a directory are in `src/`.
   minutes: chrome://settings/securityKeys keeps the token it got when the
   PIN was entered, and deleting a passkey there more than 10 minutes
   later fails; open the page again.  getInfo does not claim `FIDO_2_1`:
-  that needs PIN protocol 2 and authenticatorCredentialManagement (0x0a)
-  as well, which the key does not have.
+  that needs authenticatorCredentialManagement (0x0a) as well, which the
+  key does not have.
+* PIN/UV auth protocols (CTAP 2.1, 6.5.6 and 6.5.7): getInfo lists
+  `pinUvAuthProtocols` [2, 1], protocol 2 first, the one CTAP 2.1 makes
+  mandatory for `FIDO_2_1` keys and the one the clients prefer anyway: Chromium takes the
+  highest number it knows, libfido2 (OpenSSH, `fido2-token`) and
+  python-fido2 take 2 whenever it is listed, and Firefox (authenticator-rs)
+  takes the first listed one it knows, as CTAP 2.1, 6.5.5.4 suggests.
+  So all of them now use protocol 2.  A client chooses with
+  `pinUvAuthProtocol` in each request: ClientPIN, makeCredential and
+  getAssertion (with a pinUvAuthParam), credential management, and,
+  independently of these, the hmac-secret extension (its key 4; absent
+  means protocol 1, as CTAP 2.1, 12.5 says, unless the saltAuth has the
+  32 bytes of protocol 2: Firefox leaves the key out when it has no PIN
+  token, whichever protocol it used).  The protocols differ only
+  in the cryptography: protocol 1 derives one key, SHA-256 of the ECDH x
+  coordinate, uses AES-256-CBC with a zero IV and the first 16 bytes of
+  HMAC-SHA-256; protocol 2 derives an HMAC key and an AES key with
+  HKDF-SHA-256 (salt 32 zero bytes, info "CTAP2 HMAC key" and "CTAP2 AES
+  key"), puts a random 16-byte IV before every ciphertext (the encrypted
+  PIN hash and new PIN, the token, the salts and hmac-secret outputs) and
+  uses the whole 32-byte HMAC (pinUvAuthParam, saltAuth).  Everything
+  else is the same for both: the PIN, its retries, the token rules above,
+  and the hmac-secret outputs (CredRandom does not depend on the
+  protocol: a secret derived with one is derived again with the other).
+  * One key agreement key serves both protocols (getKeyAgreement answers
+    the same key for 1 and 2), and a wrong PIN with either replaces it.
+    CTAP 2.1 gives each protocol its own; a separate one would take 32
+    bytes of RAM, which the key does not have.  A client does not notice:
+    the clients named above settle on one protocol for a key and ask for
+    the key agreement key with it, and the two protocols derive unrelated keys
+    from the shared point (SHA-256 of it against HKDF) and expect other
+    lengths, so that what was made for one protocol is not valid as the
+    other.
+  * A token works only with the protocol it was handed out with; with
+    the other its pinUvAuthParam is CTAP2_ERR_PIN_AUTH_INVALID.  CTAP 2.1
+    has a token per protocol, but handing out one resets all of them, so
+    at most one token is valid at any time: the key keeps one, and which
+    protocol it belongs to.
+  * A pinUvAuthProtocol other than 1 or 2 is CTAP1_ERR_INVALID_PARAMETER
+    and a missing one CTAP2_ERR_MISSING_PARAMETER, before anything else
+    is looked at (makeCredential and getAssertion: when a pinUvAuthParam
+    is sent; Chromium sends the protocol with hmac-secret also without
+    one, which is no error).  Fields whose length is wrong for the
+    protocol (pinUvAuthParam, newPinEnc, pinHashEnc of ClientPIN;
+    saltEnc, saltAuth of hmac-secret) are CTAP2_ERR_MISSING_PARAMETER at
+    once, as they always were with protocol 1: before the key agreement
+    and the touch, and without counting a PIN attempt.  CTAP 2.1 would
+    look at most of them later and answer CTAP2_ERR_PIN_AUTH_INVALID or
+    CTAP1_ERR_INVALID_PARAMETER, a wrong-length pinHashEnc even as a
+    wrong PIN.  A wrong-length pinUvAuthParam in makeCredential,
+    getAssertion and credential management is CTAP2_ERR_PIN_AUTH_INVALID,
+    as in CTAP 2.1.
 * **Deleting or replacing a passkey revokes it on this key.**  Its ID is
   accepted only while the passkey is stored: afterwards an allowList, an
   excludeList, U2F and hmac-secret all treat it as unknown, and the
@@ -294,7 +346,7 @@ you rely on it.
   the global counter).  hmac-secret can be used with a touch and without
   the PIN, and then yields the "no user verification" secret.
 * **A request seen can be repeated, within limits.**  A pinAuth is a
-  MAC over fixed contents (PIN protocol 1 has no nonce), so a program
+  MAC over fixed contents (neither PIN protocol has a nonce), so a program
   that sees another program's request (every program can, see
   "Behaviour") can send it again while the token it was made with is
   valid.  PIN tokens (see "Behaviour") limit that: a token serves one
@@ -315,6 +367,19 @@ you rely on it.
   deleting the same passkey again.  The token itself goes to the client
   encrypted with the key agreement, so seeing that exchange does not
   reveal it.
+* **PIN protocol 2 changes little here.**  What it adds: the HMAC key
+  and the AES key are separate (HKDF) instead of one SHA-256 hash, every
+  ciphertext has a random IV (protocol 1 encrypts with a zero IV, so the
+  same plaintext under the same shared secret gives the same ciphertext;
+  clients get a new shared secret for nearly every request, which makes
+  that rare), and MACs are not truncated to 16 bytes.  What it does not
+  change: a pinUvAuthParam is still a MAC over fixed contents with the
+  token, so the replay described above is the same; the PIN, the PIN
+  hash (16 bytes of SHA-256, as CTAP has it), the retries, the token
+  rules and the key agreement (P-256 ECDH, the same key for both
+  protocols, see "Behaviour") are the same.  Its random IVs come from
+  the NeuG noise source (below).  Protocol 1 stays available for older
+  clients, and a client may choose it.
 * **Randomness** comes from ADC noise (NeuG).  Its quality on this chip
   has not been measured, and its health tests would not notice a dead
   noise source.  Signature nonces are additionally derived from the
@@ -404,10 +469,10 @@ after flashing.
   storage takes the top of the flash: 1 page device key, 2 pages state
   log (counter, PIN hash, retries), `RK_PAGES` pages of resident
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
-  and about 2.4 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
+  and about 1.7 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
   1.5 KiB, of which 0.7 KiB constants; curve arithmetic 2.3 KiB, of
   which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
-  tokens 440 bytes).  The header's erase masks are
+  tokens 440 bytes; PIN protocol 2 648 bytes).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
@@ -494,6 +559,26 @@ after flashing.
   ES256 one (two multiplications each), an EdDSA assertion 0.85 s
   against about 0.6 s for ES256.  Each
   multiplication sends 4 keepalives, about every 100 ms.
+  PIN protocol 2 adds little to a request that already does the key
+  exchange (more than 2 s): counted in an emulator, an HMAC-SHA-256 is
+  about 32 000 instructions (a SHA-256 of 32 bytes 8 000), roughly
+  2 ms at 21 MHz, and protocol 2 costs the equivalent of three
+  (getPINToken, setPIN) to four (changePIN, hmac-secret) HMACs more
+  than protocol 1, 90 000 to 120 000 instructions: the HKDF, and the
+  HMAC or AES key each time one is used (they are not kept, see the
+  stack below).  Decrypting one AES block takes about 765 000 instructions
+  with either protocol (the inverse S-box is searched in constant
+  time).  The random IVs come from NeuG (`rng ()`): the first draw in a
+  request returns at once, as the ring of random output is refilled
+  while the key is idle; a second one waits until the next 32 bytes are
+  made, of the order of 10 ms (560 ADC scans and three SHA-256 blocks;
+  estimated, not measured).  Protocol 2 makes that happen in
+  getPINToken and getPinUvAuthTokenUsingPinWithPermissions (the token,
+  then its IV) and in a getAssertion with hmac-secret and an ES256
+  credential (the IV, then the ECDSA nonce); a makeCredential with
+  ES256 has always had two draws.  makeCredential, getAssertion and
+  credential management with a pinUvAuthParam cost the same with both
+  protocols.
 * RAM: the first 8 bytes belong to the bootloader's boot token
   (`struct toboot_runtime`); the linker script starts the firmware's RAM
   after it.  Once the storage is initialised, the firmware clears the
@@ -511,15 +596,27 @@ after flashing.
   operations, seconds at most.  The simulator refuses a wait that was not preceded by a
   feed.
 * The CTAPHID thread has a 2520-byte stack; its computed worst case
-  is about 2100 bytes plus a 36-byte exception frame (from
-  `-fcallgraph-info=su`: the thread function, ctap2_process,
-  getAssertion and then, equally deep, either the ECDH of hmac-secret or
-  the ECDSA signature).  The deepest use of it is `stack_wipe`, which
+  is 2100 bytes plus a 36-byte exception frame (from
+  `-fcallgraph-info=su`, the indirect calls of the HMAC code resolved:
+  the thread function, ctap2_process, getAssertion and the ECDSA
+  signature; the ECDH of hmac-secret below getAssertion is 72 bytes less
+  deep, that of ClientPIN 96 bytes less).  PIN protocol 2 added 16
+  bytes to it, the IV of the hmac-secret output in getAssertion's
+  frame; the 64-byte shared secret of protocol 2 is never held: the
+  key agreement leaves 32 bytes (SHA-256 of the x coordinate for
+  protocol 1, the HKDF pseudo-random key for protocol 2), and the HMAC
+  and AES keys are expanded from them into the frames of the MAC check
+  and the AES call each time they are needed, below the key exchange
+  and so not on its path.  hmac-secret's salts are handled in a
+  function of their own after the key exchange, which made the frame
+  above the ECDH 72 bytes smaller.  The deepest use of it is `stack_wipe`, which
   overwrites what the handlers used after every request: 2200 bytes plus
   the exception frame.  It was 2560 bytes until the state of PIN
   tokens took 40 bytes of RAM from it (the RP ID hash 32 bytes, the
   permissions 1, the timer 2, besides the token's 32 as before); 8 bytes
-  of RAM are free.  The Ed25519 signature needs about 790 bytes
+  of RAM are free.  PIN protocol 2 takes no RAM: the protocol a token
+  belongs to is a bit of its permissions byte, and the key agreement key
+  is shared (see "Behaviour").  The Ed25519 signature needs about 790 bytes
   below the function that calls it, the ECDSA one about 1420, so EdDSA
   did not make it deeper (the ECDSA path keeps its hash at the end of
   the signature buffer, so that the added EdDSA branch costs it no

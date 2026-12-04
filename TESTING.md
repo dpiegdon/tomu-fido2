@@ -2,7 +2,7 @@
 
 Everything in this repository is tested on the PC against an emulated
 flash (`tests/host/`).  This is the procedure for a real key.  It takes
-about fifteen minutes, most of it `hwtest.py` (five minutes, 19 touches,
+about fifteen minutes, most of it `hwtest.py` (five minutes, 20 touches,
 3 replugs).
 
 **The key you test with is wiped several times.**  Use one that holds
@@ -98,7 +98,7 @@ erases this firmware and its storage.
    each time after a pause of half a second so that a finger still on
    the pads from the step before does not count.  Touch only when asked,
    and only once.  **Check:**
-   * the summary ends with `20 of 20 steps passed on the real key`;
+   * the summary ends with `21 of 21 steps passed on the real key`;
    * the step "EdDSA: ..." prints how long its requests took, the
      touch included; the assertion without a touch is expected to take
      about 0.85 s (see DESIGN.md, "Timing");
@@ -127,7 +127,7 @@ The key is empty and has no PIN after `hwtest.py`.
   `FIDO_2_0`, `FIDO_2_1_PRE`; extensions `credProtect`, `hmac-secret`;
   options `rk`,
   `up`, `noclientPin`, `credentialMgmtPreview`, `pinUvAuthToken`;
-  algorithms `es256`,
+  PIN protocols `2, 1`; algorithms `es256`,
   `eddsa`; 8 PIN retries.
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):

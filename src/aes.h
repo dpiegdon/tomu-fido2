@@ -1,5 +1,5 @@
 /*
- * aes.h - small AES-256-CBC (zero IV) for the CTAP2 PIN protocol
+ * aes.h - small AES-256-CBC for the CTAP2 PIN protocols
  *
  * Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
  *
@@ -24,9 +24,9 @@
 
 #include <stdint.h>
 
-/* AES-256-CBC with an all-zero IV, in place.  LEN must be a multiple
-   of 16.  KEY is 32 bytes. */
-void aes256_cbc (const uint8_t *key, uint8_t *data, unsigned len,
-                 int decrypt);
+/* AES-256-CBC, in place.  LEN must be a multiple of 16.  KEY is 32
+   bytes, IV 16 (NULL: all zero, as PIN protocol 1 has it). */
+void aes256_cbc (const uint8_t *key, const uint8_t *iv, uint8_t *data,
+                 unsigned len, int decrypt);
 
 #endif

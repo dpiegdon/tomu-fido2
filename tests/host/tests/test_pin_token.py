@@ -19,6 +19,10 @@ from fido2.webauthn import (PublicKeyCredentialCreationOptions,
 from harness import DirectDevice, TOUCH, TIMEOUT
 from util import *
 
+# Every test runs with PIN protocol 1 and with 2 (for the helpers of
+# util.py; python-fido2's own clients choose for themselves).
+pytestmark = pytest.mark.usefixtures("proto")
+
 PIN = "1234"
 RP_A = "a.example"
 RP_B = "b.example"
@@ -32,7 +36,7 @@ def with_pin(d):
 def mc(d, tok, rp=RP_A, cdh=None, **kw):
     p = mc_params(rp=rp, cdh=cdh, **kw)
     if tok is not None:
-        p[8], p[9] = pin_auth(tok, p[1]), 1
+        p[8], p[9] = pin_auth(tok, p[1]), PP.VERSION
     return d.cbor(MC, p)
 
 
@@ -41,7 +45,7 @@ def ga(d, tok, rp=RP_A, cdh=None, pa=None, **kw):
     cdh = cdh or rand()
     p = ga_params(rp=rp, cdh=cdh, **kw)
     if tok is not None or pa is not None:
-        p[6], p[7] = pa or pin_auth(tok, cdh), 1
+        p[6], p[7] = pa or pin_auth(tok, cdh), PP.VERSION
     return d.cbor(GA, p)
 
 
@@ -74,7 +78,7 @@ def cpin(d, sub, pin=PIN, **fields):
     """clientPIN SUB with a correct key agreement and PIN hash, plus
     FIELDS (map key: value; key None removes)."""
     ka, s = shared(d)
-    p = {1: 1, 2: sub, 3: ka, 6: pin_hash_enc(s, pin)}
+    p = {1: PP.VERSION, 2: sub, 3: ka, 6: pin_hash_enc(s, pin)}
     for k, v in fields.items():
         k = int(k[1:])
         if v is None:
@@ -91,8 +95,8 @@ def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
     assert r[4]["pinUvAuthToken"] is True
-    # CTAP 2.1 would also need PIN protocol 2 and credMgmt (0x0a)
-    assert "FIDO_2_1" not in r[1] and r[6] == [1]
+    # CTAP 2.1 would also need credMgmt (0x0a)
+    assert "FIDO_2_1" not in r[1] and r[6] == [2, 1]
     assert ClientPin.is_token_supported(Ctap2(DirectDevice(dev)).info)
 
 
@@ -544,7 +548,11 @@ def test_python_fido2_uses_permissions(dev):
     res = c.make_credential(opts([]))
     assert res.attestation_object.auth_data.flags == UP | UV | AT
     cid = res.attestation_object.auth_data.credential_data.credential_id
-    assert pin_requests(rec.take()) == [(9, P_MC, RP_A)]
+    log = rec.take()
+    assert pin_requests(log) == [(9, P_MC, RP_A)]
+    # Fido2Client chooses PIN protocol 2, for the PIN and the pinUvAuthParam
+    assert {p[1] for c, p in log if c == CPIN} == {2}
+    assert [(len(p[8]), p[9]) for c, p in log if c == MC] == [(32, 2)]
     # an excludeList: mc and ga, a probe, then makeCredential
     res = c.make_credential(opts([{"type": "public-key", "id": rand(64)}],
                                  b"v"))
@@ -582,13 +590,15 @@ def test_openssh_uses_permissions(tmp_path, monkeypatch):
     if T.pytestmark.mark.args[0]:
         pytest.skip(T.pytestmark.mark.kwargs["reason"])
     subs = []
+    protos = set()
     write = hidlink.HidSim.write_frame
 
     def rec(self, data):
         b = bytes(data)
-        # the first frame of a CTAPHID_CBOR message with clientPIN {1: 1,
-        # 2: subcommand, ...}
-        if b[4] == 0x90 and b[7] == CPIN and b[9:12] == b"\x01\x01\x02":
+        # the first frame of a CTAPHID_CBOR message with clientPIN {1:
+        # protocol, 2: subcommand, ...}
+        if b[4] == 0x90 and b[7] == CPIN and b[9] == 1 and b[11] == 2:
+            protos.add(b[10])
             subs.append(b[12])
         return write(self, data)
     monkeypatch.setattr(hidlink.HidSim, "write_frame", rec)
@@ -606,6 +616,8 @@ def test_openssh_uses_permissions(tmp_path, monkeypatch):
         subs.clear()
         assert e.sign(key)
         assert subs == [2, 9]
+        # libfido2 takes PIN protocol 2 whenever getInfo lists it
+        assert protos == {2}
     finally:
         e.stop()
 

@@ -170,8 +170,9 @@ def test_resident_keys_with_pin(env):
     r = env.run(SSH_KEYGEN, "-l", "-f", vr)
     # deleting it on the token revokes it
     ctap = env.ctap()
-    tok = ClientPin(ctap).get_pin_token(PIN)
-    cm = CredentialManagement(ctap, PP, tok)
+    cp = ClientPin(ctap)            # as python-fido2 chooses: protocol 2
+    assert cp.protocol.VERSION == 2
+    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(PIN))
     (rp,) = cm.enumerate_rps()
     assert rp[3] == {"id": "ssh:"}
     creds = {c[6]["id"]: c for c in cm.enumerate_creds(rp[4])}
@@ -211,8 +212,9 @@ def test_ed25519_sk(env):
     assert pubkey(os.path.join(dl, "id_ed25519_sk_rk_ed")) == pubkey(k3)
     assert env.sign(os.path.join(dl, "id_ed25519_sk_rk_ed"))
     ctap = env.ctap()
-    tok = ClientPin(ctap).get_pin_token(PIN)
-    cm = CredentialManagement(ctap, PP, tok)
+    cp = ClientPin(ctap)            # as python-fido2 chooses: protocol 2
+    assert cp.protocol.VERSION == 2
+    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(PIN))
     creds = {c[6]["id"]: c for c in cm.enumerate_creds(h("ssh:"))}
     ed = creds[b"ed".ljust(32, b"\0")]
     assert ed[8][3] == -8 and creds[b"ec".ljust(32, b"\0")][8][3] == -7

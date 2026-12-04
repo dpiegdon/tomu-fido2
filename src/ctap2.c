@@ -2,8 +2,8 @@
  * ctap2.c - FIDO2 / CTAP2 authenticator commands
  *
  * Implements CTAP 2.0: authenticatorMakeCredential, GetAssertion,
- * GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1, with the CTAP 2.1
- * pinUvAuthToken permissions) and Reset, plus
+ * GetNextAssertion, GetInfo, ClientPIN (PIN/UV auth protocols 1 and 2 of
+ * CTAP 2.1, with the pinUvAuthToken permissions) and Reset, plus
  * the hmac-secret extension, the CTAP 2.1 credProtect extension and the
  * CTAP 2.1 prototype ("FIDO_2_1_PRE") of authenticatorCredentialManagement.
  * ES256 and EdDSA (Ed25519), "packed" self attestation.
@@ -79,8 +79,17 @@ static const uint8_t ga_keys[] = {
 #define F_USER          0x80
 #define F_PARAMS        0x100
 #define F_EDDSA         0x200   /* with F_ALG: EdDSA chosen, not ES256 */
+#define F_HS_V2         0x400   /* hmac-secret uses PIN protocol 2 */
 
 static const char option_names[] = "up\0uv\0rk\0";
+
+/* PIN/UV auth protocols 1 and 2 (CTAP 2.1, 6.5.6 and 6.5.7): their
+   numbers, the length of their MACs (pinUvAuthParam, saltAuth), and of
+   the IV which protocol 2 puts before every ciphertext. */
+#define PP_KNOWN(p)     ((uint32_t)(p) - 1 < 2)
+#define PP_MAC_LEN(p)   ((p) == 2 ? 32 : 16)
+#define PP_IV_LEN(p)    ((p) == 2 ? 16 : 0)
+#define NO_PROTO        0xffffffff      /* pinUvAuthProtocol absent */
 
 struct req
 {
@@ -99,8 +108,8 @@ struct req
   uint32_t name_len;
   uint32_t disp_len;
   uint32_t pin_auth_len;
-  uint32_t salt_len;
-  uint32_t pin_proto;
+  uint32_t salt_len;            /* of saltEnc, the IV included */
+  uint32_t pin_proto;           /* NO_PROTO if absent */
   uint16_t flags;
   uint8_t prot;                 /* credProtect requested, 0 if not */
   uint8_t rp_id_hash[HASH_SIZE];
@@ -124,7 +133,7 @@ static const char info_b[] =
   "\x6e" "pinUvAuthToken" "\xf5"
   "\x75" "credentialMgmtPreview" "\xf5"
   "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
-  "\x06\x81\x01"                /* pinProtocols: [1] */
+  "\x06\x82\x02\x01"            /* pinUvAuthProtocols: [2, 1] */
   /* Without these two a client assumes it may send one credential ID per
      request and asks about each of an account's credentials in turn. */
   "\x07\x08"                    /* maxCredentialCountInList: 8 */
@@ -134,19 +143,30 @@ static const char info_b[] =
   "\xa2\x63" "alg" "\x26" "\x64" "type" "\x6a" "public-key"
   "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key";
 
-/* PIN protocol state, regenerated on every power up. */
+/*
+ * PIN protocol state, regenerated on every power up.  One key agreement
+ * key serves both PIN/UV auth protocols (CTAP 2.1, 6.5.6 and 6.5.7 give
+ * each its own; nothing a client sees depends on that, as every client
+ * asks for the key before each use, and the two protocols derive
+ * different keys from the shared point; see DESIGN.md).  A wrong PIN
+ * replaces it, whichever protocol it came with.
+ */
 static uint8_t ka_priv[KEY_SIZE];       /* key agreement key */
 static uint8_t pin_fails;               /* consecutive mismatches */
 
 /*
  * The PIN token (CTAP 2.1, 6.5.2.1: one pinUvAuthToken): valid while
  * ctap_token_ttl is not 0, for what TOK_PERM grants and, with TP_RP, only
- * for the RP whose RP ID hash is TOK_RP.  Every token handed out replaces
- * the one before.
+ * for the RP whose RP ID hash is TOK_RP; and only with the PIN protocol
+ * it was handed out with (TP_V2: 2, else 1).  Every token handed out
+ * replaces the one before.  (CTAP 2.1 has a token per protocol, but
+ * handing one out resets those of all protocols, so that only the newest
+ * one is ever in use: one token, tagged with its protocol, is the same.)
  */
 #define TP_MC           0x01    /* permissions as in CTAP 2.1 */
 #define TP_GA           0x02
 #define TP_CM           0x04
+#define TP_V2           0x20    /* handed out with PIN protocol 2 */
 #define TP_RP           0x40    /* bound to TOK_RP */
 #define TP_USED         0x80    /* used at least once */
 #define TOKEN_FIRST     60      /* 30 s to the first use, */
@@ -255,6 +275,7 @@ parse_request (struct req *r, struct cbor *c, int ga)
   /* Absent strings are empty: never hand NULL to memcpy. */
   r->uid = r->name = r->disp = r->rp_id_hash;
   r->flags = F_UP;
+  r->pin_proto = NO_PROTO;
 
   TRY (cbor_expect (c, CBOR_MAP, &n));
 
@@ -374,8 +395,9 @@ parse_request (struct req *r, struct cbor *c, int ga)
                 }
               else
                 {
-                  uint32_t e;
+                  uint32_t e, iv;
                   uint32_t alen = 0;
+                  uint32_t proto = NO_PROTO;
 
                   TRY (cbor_expect (c, CBOR_MAP, &e));
                   while (e--)
@@ -388,13 +410,25 @@ parse_request (struct req *r, struct cbor *c, int ga)
                                        &r->salt_len));
                       else if (k == 3)
                         TRY (cbor_str (c, CBOR_BSTR, &r->salt_auth, &alen));
+                      else if (k == 4)
+                        TRY (cbor_expect (c, CBOR_UINT, &proto));
                       else
                         TRY (cbor_skip (c));
                     }
-                  if (!r->peer[0] || alen != 16
-                      || (r->salt_len != 32 && r->salt_len != 64))
+                  /* Absent: protocol 1 (CTAP 2.1, 12.5).  But Firefox
+                     (authenticator-rs 0.6.2) leaves it out whenever it
+                     has no PIN token, also when it used protocol 2: a
+                     32-byte saltAuth can only be protocol 2's. */
+                  if (proto == NO_PROTO)
+                    proto = alen == 32 ? 2 : 1;
+                  if (!PP_KNOWN (proto))
+                    return CTAP1_ERR_INVALID_PARAMETER;
+                  /* saltEnc: one or two salts, after protocol 2's IV */
+                  iv = PP_IV_LEN (proto);
+                  if (!r->peer[0] || alen != PP_MAC_LEN (proto)
+                      || (r->salt_len != iv + 32 && r->salt_len != iv + 64))
                     return CTAP2_ERR_MISSING_PARAMETER;
-                  r->flags |= F_HMAC;
+                  r->flags |= F_HMAC | (proto == 2 ? F_HS_V2 : 0);
                 }
             }
           break;
@@ -502,7 +536,7 @@ find_in_list (const struct req *r, uint8_t uv, const uint8_t **id,
 }
 
 /* ------------------------------------------------------------------ */
-/* PIN protocol 1                                                      */
+/* PIN/UV auth protocols 1 and 2                                       */
 
 static void
 new_ka_key (void)
@@ -521,9 +555,48 @@ ctap2_init (void)
   seq.left = 0;
 }
 
-/* sharedSecret = SHA-256 ((ka_priv * peer).x) */
+/*
+ * The shared secret of protocol P, kept as 32 bytes, S, from Z, the x
+ * coordinate of the shared point.  Protocol 1: S = SHA-256 (Z), the key
+ * for both HMAC and AES.  Protocol 2: S = HKDF-Extract (32 zero bytes, Z)
+ * = HMAC-SHA-256 (0^32, Z), from which pp_key () expands the HMAC key and
+ * the AES key, the two halves of its 64-byte shared secret, when they are
+ * needed: holding them would cost the deepest path 32 bytes of stack.
+ * Not inlined, for the same reason.
+ */
+static void __attribute__ ((noinline))
+kdf (uint32_t p, const uint8_t *z, uint8_t *s)
+{
+  uint8_t salt[HASH_SIZE];
+
+  if (p == 1)
+    sha256 (z, HASH_SIZE, s);
+  else
+    {
+      memset (salt, 0, sizeof (salt));
+      hmac2 (salt, z, HASH_SIZE, NULL, 0, s);
+    }
+}
+
+/* Key AES (else HMAC) of protocol P's shared secret, kept as S (see
+   kdf ()): S itself for protocol 1; for protocol 2 HKDF-Expand (S, info,
+   32) = HMAC-SHA-256 (S, info || 0x01), written to BUF. */
+static const uint8_t *
+pp_key (uint32_t p, const uint8_t *s, int aes, uint8_t *buf)
+{
+  static const char info[] = "CTAP2 HMAC key\001CTAP2 AES key\001";
+
+  if (p == 1)
+    return s;
+  hmac2 (s, (const uint8_t *)info + (aes ? 15 : 0), aes ? 14 : 15,
+         NULL, 0, buf);
+  return buf;
+}
+
+/* decapsulate (CTAP 2.1, 6.5.6): ECDH with the peer's point XY and kdf
+   () for protocol P into S. */
 static int
-ecdh_shared (const uint8_t *const *xy, uint8_t *shared)
+ecdh_shared (const uint8_t *const *xy, uint32_t p, uint8_t *s)
 {
   uint8_t in[65], out[65];
 
@@ -533,21 +606,58 @@ ecdh_shared (const uint8_t *const *xy, uint8_t *shared)
   if (ecdh_decrypt_p256r1 (in, out, ka_priv))
     return -1;
 
-  sha256 (out + 1, 32, shared);
+  kdf (p, out + 1, s);
   return 0;
 }
 
-/* Verify the first 16 bytes of HMAC (KEY, A || B) against AUTH.  Not
-   inlined: its MAC buffer would deepen hmac_secret ()'s frame. */
+/*
+ * verify of protocol P: is AUTH (PP_MAC_LEN (P) bytes, which the caller
+ * has checked) HMAC-SHA-256 (key, A || B), for protocol 1 its first 16
+ * bytes?  The key is the PIN token if KEY is the token, else the HMAC key
+ * of the shared secret KEY (see kdf ()).  Not inlined: its buffers would
+ * deepen the frames of client_pin () and hmac_secret ().
+ */
 static int __attribute__ ((noinline))
-check_mac (const uint8_t *key, const uint8_t *a, uint32_t a_len,
+check_mac (uint32_t p, const uint8_t *key, const uint8_t *a, uint32_t a_len,
            const uint8_t *b, uint32_t b_len, const uint8_t *auth)
 {
   uint8_t mac[HASH_SIZE];
+  uint8_t k[HASH_SIZE];
 
+  if (key != pin_token)
+    key = pp_key (p, key, 0, k);
   hmac2 (key, a, a_len, b, b_len, mac);
-  return ct_cmp (mac, auth, 16);
+  return ct_cmp (mac, auth, PP_MAC_LEN (p));
 }
+
+/*
+ * encrypt / decrypt of protocol P, in place, LEN bytes (a multiple of 16)
+ * at DATA, with the AES key of the shared secret S (see kdf ()).  IV is
+ * protocol 2's IV; protocol 1 has an all-zero IV.  Not inlined, see
+ * check_mac ().
+ */
+static void __attribute__ ((noinline))
+pp_crypt (uint32_t p, const uint8_t *s, const uint8_t *iv, uint8_t *data,
+          unsigned len, int decrypt)
+{
+  uint8_t k[HASH_SIZE];
+
+  aes256_cbc (pp_key (p, s, 1, k), p == 2 ? iv : NULL, data, len, decrypt);
+}
+
+#ifdef HOST_BUILD
+/* For tests/host: the 64-byte shared secret, HMAC key || AES key, which
+   protocol P derives from Z. */
+void
+ctap2_test_kdf (uint32_t p, const uint8_t *z, uint8_t *out)
+{
+  uint8_t s[HASH_SIZE], k[HASH_SIZE];
+
+  kdf (p, z, s);
+  memcpy (out, pp_key (p, s, 0, k), HASH_SIZE);
+  memcpy (out + 32, pp_key (p, s, 1, k), HASH_SIZE);
+}
+#endif
 
 /* Is the token bound to an RP other than the one with RP ID hash HASH?
    With HASH NULL: is it bound at all? */
@@ -558,18 +668,21 @@ tok_rp_differs (const uint8_t *hash)
 }
 
 /*
- * Check AUTH, the first 16 bytes of HMAC (token, A || B), and that the
- * token is valid, has permission PERM and is not bound to an RP other
- * than RP (see tok_rp_differs ()).  Every failure is
- * CTAP2_ERR_PIN_AUTH_INVALID, as in CTAP 2.1.
+ * Check AUTH (AUTH_LEN bytes), the MAC of protocol P with the token over
+ * A || B, and that the token is valid, was handed out with protocol P,
+ * has permission PERM and is not bound to an RP other than RP (see
+ * tok_rp_differs ()).  Every failure is CTAP2_ERR_PIN_AUTH_INVALID, as in
+ * CTAP 2.1.  P is 1 or 2.
  */
 static uint8_t
-token_use (const uint8_t *a, uint32_t a_len, const uint8_t *b,
-           uint32_t b_len, const uint8_t *auth, uint8_t perm,
-           const uint8_t *rp)
+token_use (uint32_t p, const uint8_t *a, uint32_t a_len, const uint8_t *b,
+           uint32_t b_len, const uint8_t *auth, uint32_t auth_len,
+           uint8_t perm, const uint8_t *rp)
 {
-  if (check_mac (pin_token, a, a_len, b, b_len, auth) || !ctap_token_ttl
-      || !(tok_perm & perm) || tok_rp_differs (rp))
+  if (auth_len != PP_MAC_LEN (p)
+      || check_mac (p, pin_token, a, a_len, b, b_len, auth)
+      || !ctap_token_ttl || !(tok_perm & perm) || tok_rp_differs (rp)
+      || !(tok_perm & TP_V2) != (p == 1))
     return CTAP2_ERR_PIN_AUTH_INVALID;
 
   /* The first use within 30 s gives it the rest of its 10 minutes.  (The
@@ -606,13 +719,16 @@ check_pin_auth (const struct req *r, uint8_t perm, uint8_t *uv)
       return st.pin_set ? CTAP2_ERR_PIN_INVALID : CTAP2_ERR_PIN_NOT_SET;
     }
 
+  /* CTAP 2.1, 6.1.2 and 6.2.2, step 2 */
+  if (!PP_KNOWN (r->pin_proto))
+    return r->pin_proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
+                                    : CTAP1_ERR_INVALID_PARAMETER;
+
   if (!st.pin_set)
     return CTAP2_ERR_PIN_NOT_SET;
 
-  if (r->pin_proto != 1 || r->pin_auth_len != 16)
-    return CTAP2_ERR_PIN_AUTH_INVALID;
-  err = token_use (r->cdh, HASH_SIZE, NULL, 0, r->pin_auth, perm,
-                   r->rp_id_hash);
+  err = token_use (r->pin_proto, r->cdh, HASH_SIZE, NULL, 0, r->pin_auth,
+                   r->pin_auth_len, perm, r->rp_id_hash);
   if (err)
     return err;
 
@@ -626,9 +742,10 @@ check_pin_auth (const struct req *r, uint8_t perm, uint8_t *uv)
   return CTAP2_OK;
 }
 
-/* Check the PIN hash sent by the platform, maintaining retry counters. */
+/* Check the PIN hash sent by the platform, encrypted with protocol P
+   (16 bytes, after protocol 2's IV), maintaining retry counters. */
 static uint8_t
-verify_pin (const uint8_t *shared, const uint8_t *pin_hash_enc)
+verify_pin (uint32_t p, const uint8_t *shared, const uint8_t *pin_hash_enc)
 {
   uint8_t buf[16];
 
@@ -643,8 +760,8 @@ verify_pin (const uint8_t *shared, const uint8_t *pin_hash_enc)
   if (state_save ())
     return CTAP2_ERR_PIN_BLOCKED;
 
-  memcpy (buf, pin_hash_enc, sizeof (buf));
-  aes256_cbc (shared, buf, sizeof (buf), 1);
+  memcpy (buf, pin_hash_enc + PP_IV_LEN (p), sizeof (buf));
+  pp_crypt (p, shared, pin_hash_enc, buf, sizeof (buf), 1);
 
   if (ct_cmp (buf, st.pin_hash, PIN_HASH_SIZE))
     {
@@ -666,15 +783,17 @@ verify_pin (const uint8_t *shared, const uint8_t *pin_hash_enc)
   return CTAP2_OK;
 }
 
+/* Set the PIN, padded to 64 bytes and encrypted with protocol P (after
+   protocol 2's IV). */
 static uint8_t
-set_new_pin (const uint8_t *shared, const uint8_t *new_pin_enc)
+set_new_pin (uint32_t p, const uint8_t *shared, const uint8_t *new_pin_enc)
 {
   uint8_t pin[64];
   uint8_t hash[HASH_SIZE];
   uint32_t len, chars;
 
-  memcpy (pin, new_pin_enc, sizeof (pin));
-  aes256_cbc (shared, pin, sizeof (pin), 1);
+  memcpy (pin, new_pin_enc + PP_IV_LEN (p), sizeof (pin));
+  pp_crypt (p, shared, new_pin_enc, pin, sizeof (pin), 1);
 
   /* Zero padded; at least 4 code points, at most 63 bytes. */
   for (len = 0, chars = 0; len < sizeof (pin) && pin[len]; len++)
@@ -744,9 +863,9 @@ client_pin (struct cbor *c, struct cbw *w)
   const uint8_t *peer[2] = { NULL, NULL };
   const uint8_t *pin_auth = NULL, *new_pin_enc = NULL, *pin_hash_enc = NULL;
   const uint8_t *rp_id = NULL;
-  uint32_t proto = 0, sub = 0, perm = 0;
+  uint32_t proto = NO_PROTO, sub = 0, perm = 0;
   uint32_t auth_len = 0, new_len = 0, hash_len = 0, rp_len = 0;
-  uint32_t n;
+  uint32_t n, iv;
   int32_t k;
   uint8_t shared[HASH_SIZE];
   uint8_t buf[64];
@@ -790,8 +909,10 @@ client_pin (struct cbor *c, struct cbw *w)
         }
     }
 
-  if (proto != 1)
-    return proto ? CTAP1_ERR_INVALID_PARAMETER : CTAP2_ERR_MISSING_PARAMETER;
+  if (!PP_KNOWN (proto))
+    return proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
+                             : CTAP1_ERR_INVALID_PARAMETER;
+  iv = PP_IV_LEN (proto);
 
   cbw_head (w, CBOR_MAP, 1);
 
@@ -819,10 +940,13 @@ client_pin (struct cbor *c, struct cbw *w)
       return sub ? CTAP2_ERR_INVALID_SUBCOMMAND : CTAP2_ERR_MISSING_PARAMETER;
     }
 
-  /* The remaining subcommands all start with a key agreement. */
+  /* The remaining subcommands all start with a key agreement.  The
+     lengths are those of the protocol: a pinUvAuthParam of 16 or 32
+     bytes, the encrypted 64-byte PIN and 16-byte PIN hash after protocol
+     2's IV. */
   if (!peer[0]
-      || (sub < 5 && (auth_len != 16 || new_len != 64))
-      || (sub != 3 && hash_len != 16)
+      || (sub < 5 && (auth_len != PP_MAC_LEN (proto) || new_len != iv + 64))
+      || (sub != 3 && hash_len != iv + 16)
       || (sub == 9 && !(got & 1)))
     return CTAP2_ERR_MISSING_PARAMETER;
 
@@ -838,17 +962,17 @@ client_pin (struct cbor *c, struct cbw *w)
   if (!st.pin_set != (sub == 3))
     return sub == 3 ? CTAP2_ERR_PIN_AUTH_INVALID : CTAP2_ERR_PIN_NOT_SET;
 
-  if (ecdh_shared (peer, shared))
+  if (ecdh_shared (peer, proto, shared))
     return CTAP1_ERR_INVALID_PARAMETER;
 
   if (sub < 5
-      && check_mac (shared, new_pin_enc, new_len,
+      && check_mac (proto, shared, new_pin_enc, new_len,
                     sub == 4 ? pin_hash_enc : NULL, hash_len, pin_auth))
     return CTAP2_ERR_PIN_AUTH_INVALID;
 
   if (sub != 3)
     {
-      err = verify_pin (shared, pin_hash_enc);
+      err = verify_pin (proto, shared, pin_hash_enc);
       if (err)
         return err;
     }
@@ -856,7 +980,7 @@ client_pin (struct cbor *c, struct cbw *w)
   if (sub < 5)
     {
       w->p--;                   /* no response body */
-      return set_new_pin (shared, new_pin_enc);
+      return set_new_pin (proto, shared, new_pin_enc);
     }
 
   /*
@@ -868,6 +992,8 @@ client_pin (struct cbor *c, struct cbw *w)
    */
   rng (pin_token, sizeof (pin_token));
   tok_perm = sub == 5 ? TP_MC | TP_GA | TP_CM : perm & (TP_MC | TP_GA | TP_CM);
+  if (proto == 2)
+    tok_perm |= TP_V2;
   if (rp_id)
     {
       sha256 (rp_id, rp_len, tok_rp);
@@ -875,10 +1001,13 @@ client_pin (struct cbor *c, struct cbw *w)
     }
   ctap_token_ttl = TOKEN_FIRST;
 
-  memcpy (buf, pin_token, sizeof (pin_token));
-  aes256_cbc (shared, buf, sizeof (pin_token), 0);
+  /* encrypt (shared secret, token): protocol 2 puts a random IV first. */
+  if (iv)
+    rng (buf, iv);
+  memcpy (buf + iv, pin_token, sizeof (pin_token));
+  pp_crypt (proto, shared, buf, buf + iv, sizeof (pin_token), 0);
   cbw_head (w, CBOR_UINT, 2);
-  cbw_str (w, CBOR_BSTR, buf, sizeof (pin_token));
+  cbw_str (w, CBOR_BSTR, buf, iv + sizeof (pin_token));
   return CTAP2_OK;
 }
 
@@ -1299,46 +1428,68 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   return CTAP2_OK;
 }
 
+/* hmac-secret, once the shared secret SHARED is known: check saltAuth,
+   decrypt the salts, compute the outputs with CredRandom from the tag
+   TAG and UV, encrypt them into EXT.  Out of line: SALT is not on the
+   stack during the key agreement. */
+static uint8_t __attribute__ ((noinline))
+hmac_secret_out (const struct req *r, const uint8_t *shared, uint8_t *tag,
+                 uint8_t uv, struct cbw *ext)
+{
+  uint8_t salt[64];
+  uint32_t p = r->flags & F_HS_V2 ? 2 : 1;
+  uint32_t iv = PP_IV_LEN (p);
+  uint32_t n = r->salt_len - iv;        /* 32 or 64, see parse_request () */
+  uint32_t i;
+
+  if (check_mac (p, shared, r->salt_enc, r->salt_len, NULL, 0, r->salt_auth))
+    return CTAP2_ERR_PIN_AUTH_INVALID;
+
+  memcpy (salt, r->salt_enc + iv, n);
+  pp_crypt (p, shared, r->salt_enc, salt, n, 1);
+
+  cred_random (tag, uv, tag);
+  for (i = 0; i < n; i += 32)
+    hmac2 (tag, salt + i, 32, NULL, 0, salt + i);
+
+  /* Protocol 2 puts a random IV before the outputs; it goes where
+     CredRandom was, which is not needed any more. */
+  if (iv)
+    rng (tag, iv);
+  pp_crypt (p, shared, tag, salt, n, 0);
+
+  cbw_head (ext, CBOR_MAP, 1);
+  cbw_text (ext, "hmac-secret");
+  cbw_head (ext, CBOR_BSTR, iv + n);
+  cbw_raw (ext, tag, iv);
+  cbw_raw (ext, salt, n);
+
+  return CTAP2_OK;
+}
+
 /* hmac-secret: build the extension output in EXT for the credential
-   CRED_ID, or the resident credential RK. */
+   CRED_ID, or the resident credential RK, with the PIN protocol which
+   the extension names (not necessarily that of the pinUvAuthParam). */
 static uint8_t __attribute__ ((noinline))
 hmac_secret (const struct req *r, const uint8_t *cred_id,
              const struct rk *rk, uint8_t uv, struct cbw *ext)
 {
   uint8_t shared[HASH_SIZE];
-  uint8_t cred_rnd[HASH_SIZE];
-  uint8_t salt[64];
-  uint32_t i;
+  uint8_t tag[HASH_SIZE];
 
   /* CredRandom is derived from the tag, the first half of the
      credential ID.  A resident credential's tag is derived again here,
-     before the deepest call below, with SALT as scratch for the private
-     key: no extra stack. */
+     before the deepest call below, with SHARED as scratch for the
+     private key: no extra stack. */
   if (rk)
-    rk_derive (rk, salt, cred_rnd);
+    rk_derive (rk, shared, tag);
   else
-    memcpy (cred_rnd, cred_id, HASH_SIZE);
+    memcpy (tag, cred_id, HASH_SIZE);
 
-  if (ecdh_shared (r->peer, shared))
+  if (ecdh_shared (r->peer, r->flags & F_HS_V2 ? 2 : 1, shared))
     return CTAP1_ERR_INVALID_PARAMETER;
 
-  if (check_mac (shared, r->salt_enc, r->salt_len, NULL, 0, r->salt_auth))
-    return CTAP2_ERR_PIN_AUTH_INVALID;
-
-  memcpy (salt, r->salt_enc, r->salt_len);
-  aes256_cbc (shared, salt, r->salt_len, 1);
-
-  cred_random (cred_rnd, uv, cred_rnd);
-  for (i = 0; i < r->salt_len; i += 32)
-    hmac2 (cred_rnd, salt + i, 32, NULL, 0, salt + i);
-
-  aes256_cbc (shared, salt, r->salt_len, 0);
-
-  cbw_head (ext, CBOR_MAP, 1);
-  cbw_text (ext, "hmac-secret");
-  cbw_str (ext, CBOR_BSTR, salt, r->salt_len);
-
-  return CTAP2_OK;
+  return hmac_secret_out (r, shared, tag, uv, ext);
 }
 
 #define STEP_RPS        1       /* only the first slot of each RP */
@@ -1413,8 +1564,8 @@ seq_next (uint8_t what, uint8_t left)
 static uint8_t __attribute__ ((noinline))
 get_assertion (const struct req *r, struct cbw *w)
 {
-  /* {"hmac-secret": h'<64 bytes>'} */
-  uint8_t ext_buf[1 + 12 + 2 + 64];
+  /* {"hmac-secret": h'<IV of protocol 2, 16 bytes><64 bytes>'} */
+  uint8_t ext_buf[1 + 12 + 2 + 16 + 64];
   struct cbw ext = { ext_buf, ext_buf + sizeof (ext_buf), 0 };
   const struct rk *rk = NULL;
   const uint8_t *id = NULL;
@@ -1526,7 +1677,7 @@ get_next_assertion (struct cbw *w, uint8_t left)
 /*
  * authenticatorCredentialManagement as the CTAP 2.1 prototype: command
  * 0x41, advertised with "FIDO_2_1_PRE" and "credentialMgmtPreview",
- * authorised by a PIN token (PIN protocol 1) with the cm permission, as
+ * authorised by a PIN token (PIN protocol 1 or 2) with the cm permission, as
  * CTAP 2.1 has it for command 0x0a (for 0x41 it asks for no permission).
  * Without updateUserInformation.  LEFT is what was left of an
  * enumeration before this message.
@@ -1535,7 +1686,8 @@ static uint8_t __attribute__ ((noinline))
 cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
 {
   const uint8_t *params = NULL, *rp_hash = NULL, *cid = NULL, *auth = NULL;
-  uint32_t sub = 0, proto = 0, params_len = 0, cid_len = 0, auth_len = 0;
+  uint32_t sub = 0, proto = NO_PROTO, params_len = 0, cid_len = 0;
+  uint32_t auth_len = 0;
   uint32_t n, m, len;
   const struct rk *p = NULL;
   uint8_t priv[KEY_SIZE];
@@ -1612,17 +1764,15 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
         return CTAP2_ERR_MISSING_PARAMETER;
       if (!st.pin_set)
         return CTAP2_ERR_PIN_NOT_SET;
-      if (proto != 1)
-        return proto ? CTAP1_ERR_INVALID_PARAMETER
-                     : CTAP2_ERR_MISSING_PARAMETER;
-      /* LEFT (HMAC (pinToken, subCommand || subCommandParams), 16), from
-         a token with the cm permission.  One bound to an RP (CTAP 2.1,
-         6.8): only for that RP's credentials, so not for the counts and
-         the list of RPs; deleteCredential checks below. */
-      if (auth_len != 16)
-        return CTAP2_ERR_PIN_AUTH_INVALID;
-      err = token_use (&sb, 1, params, params_len, auth, TP_CM,
-                       sub == CM_DELETE ? tok_rp
+      if (!PP_KNOWN (proto))
+        return proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
+                                 : CTAP1_ERR_INVALID_PARAMETER;
+      /* authenticate (pinToken, subCommand || subCommandParams) of the
+         protocol, from a token with the cm permission.  One bound to an
+         RP (CTAP 2.1, 6.8): only for that RP's credentials, so not for
+         the counts and the list of RPs; deleteCredential checks below. */
+      err = token_use (proto, &sb, 1, params, params_len, auth, auth_len,
+                       TP_CM, sub == CM_DELETE ? tok_rp
                        : sub == CM_CRED_BEGIN ? rp_hash : NULL);
       if (err)
         return err;

@@ -44,7 +44,8 @@ def test_get_info(dev):
     assert r[4] == {"rk": True, "up": True, "clientPin": False,
                     "pinUvAuthToken": True, "credentialMgmtPreview": True}
     assert r[5] == 1024
-    assert r[6] == [1]
+    # pinUvAuthProtocols, preferred first
+    assert r[6] == [2, 1]
     assert r[7] == 8 and r[8] == 64
     assert r[10] == [{"alg": -7, "type": "public-key"},
                      {"alg": -8, "type": "public-key"}]
@@ -475,7 +476,7 @@ def test_rk_names_truncated_utf8(dev):
 # ---------------------------------------------------------------------------
 # ClientPIN
 
-def test_pin_basic(dev):
+def test_pin_basic(dev, proto):
     assert retries(dev) == 8
     assert get_token(dev, "1234")[0] == PIN_NOT_SET
     assert change_pin(dev, "1234", "5678") == PIN_NOT_SET
@@ -485,7 +486,7 @@ def test_pin_basic(dev):
     assert st == OK
     assert retries(dev) == 8
     # Through fido2's ClientPin as well
-    cp = ClientPin(Ctap2(DirectDevice(dev)))
+    cp = ClientPin(Ctap2(DirectDevice(dev)), PP)
     assert cp.get_pin_retries()[0] == 8
     tok2 = cp.get_pin_token("1234")
     # Every token handed out is a new one and replaces the previous one
@@ -503,7 +504,7 @@ def test_pin_basic(dev):
     assert cp.get_pin_token("abcdef")
 
 
-def test_pin_token_dies_on_change(dev):
+def test_pin_token_dies_on_change(dev, proto):
     assert set_pin(dev, "1234") == OK
     _, tok = get_token(dev, "1234")
     cdh = rand()
@@ -525,7 +526,7 @@ def test_pin_token_dies_on_change(dev):
         PIN_AUTH_INVALID
 
 
-def test_pin_retries_persist(dev):
+def test_pin_retries_persist(dev, proto):
     assert set_pin(dev, "1234") == OK
     assert get_token(dev, "0000")[0] == PIN_INVALID
     assert retries(dev) == 7
@@ -540,7 +541,7 @@ def test_pin_retries_persist(dev):
     assert retries(dev) == 8, "retries after a correct PIN and power cycle"
 
 
-def test_pin_success_then_power_cycle_keeps_8_attempts(dev):
+def test_pin_success_then_power_cycle_keeps_8_attempts(dev, proto):
     assert set_pin(dev, "1234") == OK
     assert get_token(dev, "1234")[0] == OK
     dev.restart()
@@ -558,7 +559,7 @@ def test_pin_success_then_power_cycle_keeps_8_attempts(dev):
     assert fails == 8
 
 
-def test_pin_auth_blocked_and_blocked(dev):
+def test_pin_auth_blocked_and_blocked(dev, proto):
     assert set_pin(dev, "1234") == OK
     assert get_token(dev, "0000")[0] == PIN_INVALID
     assert get_token(dev, "0000")[0] == PIN_INVALID
@@ -587,7 +588,7 @@ def test_pin_auth_blocked_and_blocked(dev):
     assert set_pin(dev, "1234") == OK
 
 
-def test_pin_wrong_then_right_resets_consecutive(dev):
+def test_pin_wrong_then_right_resets_consecutive(dev, proto):
     assert set_pin(dev, "1234") == OK
     for _ in range(3):
         assert get_token(dev, "0000")[0] == PIN_INVALID
@@ -600,37 +601,39 @@ def test_pin_wrong_then_right_resets_consecutive(dev):
     ("123", False), ("1234", True), ("ééé", False),
     ("éééé", True), ("x" * 63, True), ("x" * 64, False),
     ("", False)])
-def test_pin_policy(dev, pin, ok):
+def test_pin_policy(dev, pin, ok, proto):
     st = set_pin(dev, pin)
     assert st == (OK if ok else PIN_POLICY_VIOLATION), hex(st)
     if ok:
         assert get_token(dev, pin)[0] == OK
 
 
-def test_pin_policy_change(dev):
+def test_pin_policy_change(dev, proto):
     assert set_pin(dev, "1234") == OK
     assert change_pin(dev, "1234", "12") == PIN_POLICY_VIOLATION
     assert get_token(dev, "1234")[0] == OK
 
 
-def test_set_pin_bad_auth(dev):
+def test_set_pin_bad_auth(dev, proto):
     ka, s = shared(dev)
     enc = PP.encrypt(s, pad_pin("1234"))
     bad = bytearray(PP.authenticate(s, enc))
     bad[0] ^= 1
-    st, _ = dev.cbor(CPIN, {1: 1, 2: 3, 3: ka, 4: bytes(bad), 5: enc})
+    st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 3, 3: ka, 4: bytes(bad),
+                            5: enc})
     assert st == PIN_AUTH_INVALID
-    st, _ = dev.cbor(CPIN, {1: 1, 2: 3, 3: ka, 4: PP.authenticate(s, enc),
-                            5: enc[:48]})
+    st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 3, 3: ka,
+                            4: PP.authenticate(s, enc), 5: enc[:48]})
     assert st != OK
-    st, _ = dev.cbor(CPIN, {1: 1, 2: 3, 3: ka, 5: enc})
+    st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 3, 3: ka, 5: enc})
     assert st == MISSING_PARAMETER
     assert dev.cbor(INFO)[1][4]["clientPin"] is False
 
 
 def test_client_pin_params(dev):
     assert dev.cbor(CPIN, {2: 1})[0] == MISSING_PARAMETER
-    assert dev.cbor(CPIN, {1: 2, 2: 1})[0] != OK
+    assert dev.cbor(CPIN, {1: 3, 2: 1})[0] == INVALID_PARAMETER
+    assert dev.cbor(CPIN, {1: 0, 2: 1})[0] == INVALID_PARAMETER
     assert dev.cbor(CPIN, {1: 1})[0] == MISSING_PARAMETER
     assert dev.cbor(CPIN, {1: 1, 2: 6})[0] != OK
     assert dev.cbor(CPIN, {1: 1, 2: 0xffff})[0] != OK
@@ -639,7 +642,7 @@ def test_client_pin_params(dev):
     assert dev.cbor(CPIN, b"")[0] != OK
 
 
-def test_peer_key_not_on_curve(dev):
+def test_peer_key_not_on_curve(dev, proto):
     assert set_pin(dev, "1234") == OK
     ka, s = shared(dev)
     phe = pin_hash_enc(s, "1234")
@@ -647,20 +650,20 @@ def test_peer_key_not_on_curve(dev):
     y = bytearray(bad[-3])
     y[31] ^= 1
     bad[-3] = bytes(y)
-    st, _ = dev.cbor(CPIN, {1: 1, 2: 5, 3: bad, 6: phe})
+    st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 5, 3: bad, 6: phe})
     assert st not in (OK, PIN_INVALID)
     for x, y in ((b"\0" * 32, b"\0" * 32), (b"\xff" * 32, b"\xff" * 32)):
-        st, _ = dev.cbor(CPIN, {1: 1, 2: 5, 3: {1: 2, 3: -25, -1: 1,
+        st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 5, 3: {1: 2, 3: -25, -1: 1,
                                                  -2: x, -3: y}, 6: phe})
         assert st not in (OK, PIN_INVALID)
-    st, _ = dev.cbor(CPIN, {1: 1, 2: 5, 3: {1: 2, -2: b"\0" * 31,
+    st, _ = dev.cbor(CPIN, {1: PP.VERSION, 2: 5, 3: {1: 2, -2: b"\0" * 31,
                                              -3: b"\0" * 32}, 6: phe})
     assert st != OK
     assert retries(dev) == 8, "bad key must not consume a PIN retry"
     assert get_token(dev, "1234")[0] == OK
 
 
-def test_mismatch_regenerates_key_agreement(dev):
+def test_mismatch_regenerates_key_agreement(dev, proto):
     assert set_pin(dev, "1234") == OK
     k1 = key_agreement(dev)
     assert key_agreement(dev) == k1
@@ -668,7 +671,7 @@ def test_mismatch_regenerates_key_agreement(dev):
     assert key_agreement(dev) != k1
 
 
-def test_pin_required_and_uv(dev):
+def test_pin_required_and_uv(dev, proto):
     assert set_pin(dev, "1234") == OK
     st, _, _ = make(dev)
     assert st == PIN_REQUIRED
@@ -680,10 +683,15 @@ def test_pin_required_and_uv(dev):
     cdh = rand()
     assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, rand()))[0] == \
         PIN_AUTH_INVALID
-    assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh)[:15])[0] == \
+    assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh)[:-1])[0] == \
         PIN_AUTH_INVALID
-    assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh),
-                pin_proto=2)[0] != OK
+    assert make(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh)[:16])[0] == \
+        (OK if PP.VERSION == 1 else PIN_AUTH_INVALID)
+    # the token only with the protocol it was handed out with
+    cdh = rand()
+    other = PROTOCOLS[3 - PP.VERSION]()
+    assert make(dev, cdh=cdh, pin_auth=other.authenticate(tok(), cdh),
+                pin_proto=other.VERSION)[0] == PIN_AUTH_INVALID
     # GA with allowList: no pinAuth -> works, no UV
     cdh = rand()
     st, r = dev.cbor(GA, ga_params(allow=[cid], cdh=cdh))
@@ -699,7 +707,7 @@ def test_pin_required_and_uv(dev):
     assert st == PIN_AUTH_INVALID
 
 
-def test_pin_auth_zero_length(dev):
+def test_pin_auth_zero_length(dev, proto):
     before = upcalls(dev)
     assert make(dev, pin_auth=b"")[0] == PIN_NOT_SET
     assert upcalls(dev) == before + 1
@@ -711,7 +719,7 @@ def test_pin_auth_zero_length(dev):
     assert make(dev, pin_auth=b"")[0] == USER_ACTION_TIMEOUT
 
 
-def test_pin_hides_discoverable(dev):
+def test_pin_hides_discoverable(dev, proto):
     cid, pub, _ = make_ok(dev, rk=True, user=b"hidden", name="alice",
                           display="Alice A")
     assert dev.cbor(GA, ga_params())[0] == OK
@@ -753,7 +761,7 @@ def hmac_get(d, cid, salts, pin_tok=None, extra=None, flags=UP | ED):
     assert ad.flags == flags, hex(ad.flags)
     assert set(ad.extensions.keys()) == {"hmac-secret"}
     out = ad.extensions["hmac-secret"]
-    assert len(out) == 32 * len(salts)
+    assert len(out) == PP.IV_LEN + 32 * len(salts)
     return dec(out), r
 
 
@@ -766,7 +774,7 @@ def test_hmac_secret_mc_flag(dev):
     assert dev.cbor(MC, p)[0] != OK
 
 
-def test_hmac_secret_consistency(dev):
+def test_hmac_secret_consistency(dev, proto):
     cid, pub, _ = _mk_hmac(dev, b"hm", False)
     cid2, _, _ = _mk_hmac(dev, b"hm2", False)
     s1, s2 = rand(), rand()
@@ -791,7 +799,7 @@ def test_hmac_secret_consistency(dev):
     assert oo == o1 + o1
 
 
-def test_hmac_secret_uv_differs(dev):
+def test_hmac_secret_uv_differs(dev, proto):
     cid, _, _ = _mk_hmac(dev, b"hm", False)
     s = rand()
     o_nouv, _ = hmac_get(dev, cid, [s])
@@ -803,7 +811,7 @@ def test_hmac_secret_uv_differs(dev):
     assert hmac_get(dev, cid, [s])[0] == o_nouv
 
 
-def test_hmac_secret_bad_inputs(dev):
+def test_hmac_secret_bad_inputs(dev, proto):
     cid, _, _ = _mk_hmac(dev, b"hm", False)
     ka, s = shared(dev)
     enc = PP.encrypt(s, rand())
@@ -812,6 +820,8 @@ def test_hmac_secret_bad_inputs(dev):
     bad[3] ^= 0x40
 
     def ga(inner):
+        if PP.VERSION != 1 and isinstance(inner, dict):
+            inner = {**inner, 4: PP.VERSION}
         return dev.cbor(GA, ga_params(allow=[cid],
                                       ext={"hmac-secret": inner}))[0]
     assert ga({1: ka, 2: enc, 3: bytes(bad)}) == PIN_AUTH_INVALID
@@ -946,7 +956,7 @@ def test_gna_after_allow_list(dev):
     assert dev.cbor(GNA)[0] == NOT_ALLOWED
 
 
-def test_gna_hmac_secret_only_first(dev):
+def test_gna_hmac_secret_only_first(dev, proto):
     """Design: hmac-secret output only on the first assertion of a
     discoverable sequence (getNextAssertion carries no extension)."""
     _mk_hmac(dev, b"a", True)
@@ -960,15 +970,15 @@ def test_gna_hmac_secret_only_first(dev):
     assert AuthenticatorData(r[2]).flags == UP
 
 
-def test_pin_auth_without_protocol(dev):
+def test_pin_auth_without_protocol(dev, proto):
     assert set_pin(dev, "1234") == OK
     _, tok = get_token(dev, "1234")
     p = mc_params()
     p[8] = pin_auth(tok, p[1])
     st, _ = dev.cbor(MC, p)
-    assert st in (MISSING_PARAMETER, PIN_AUTH_INVALID)
+    assert st == MISSING_PARAMETER      # CTAP 2.1, 6.1.2 step 2
     # with the protocol it works
-    p[9] = 1
+    p[9] = PP.VERSION
     assert dev.cbor(MC, p)[0] == OK
 
 

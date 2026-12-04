@@ -56,6 +56,12 @@
 
 void ctap2_init (void);
 
+#ifdef HOST_BUILD
+/* Tests only: the shared secret of PIN protocol P (1 or 2) for the ECDH
+   x coordinate Z, HMAC key || AES key (64 bytes) to OUT. */
+void ctap2_test_kdf (uint32_t p, const uint8_t *z, uint8_t *out);
+#endif
+
 /*
  * Process one CTAPHID_CBOR message.  REQ is the command byte followed by
  * the CBOR parameters.  The response (status byte followed by CBOR) is

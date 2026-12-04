@@ -25,7 +25,7 @@ def make_rk(d, rp="example.com", user=b"user1", tok=None, **kw):
     p = mc_params(rp=rp, user=user, rk=True, **kw)
     if tok is not None:
         p[8] = pin_auth(tok, p[1])
-        p[9] = 1
+        p[9] = PP.VERSION
     st, r = d.cbor(MC, p)
     assert st == OK, hex(st)
     flags = UP | AT | (UV if tok is not None else 0)
@@ -253,7 +253,7 @@ def test_no_pin_no_information(dev):
     assert st == PIN_NOT_SET
 
 
-def test_pin_auth_checked(dev):
+def test_pin_auth_checked(dev, proto):
     tok = with_pin(dev)
     make_rk(dev, tok=tok)
     tok = tok()                         # one token for all the cases
@@ -263,9 +263,9 @@ def test_pin_auth_checked(dev):
         cm_params(CM_META),                                 # no auth
         cm_params(CM_META, auth=rand(16)),                  # wrong MAC
         cm_params(CM_META, token=rand(32)),                 # wrong token
-        cm_params(CM_META, token=tok, proto=2),
+        cm_params(CM_META, token=tok, proto=3),
         cm_params(CM_META, token=tok, proto=None),
-        cm_params(CM_META, auth=PP.authenticate(tok, b"\x01")[:15]),
+        cm_params(CM_META, auth=PP.authenticate(tok, b"\x01")[:-1]),
         cm_params(CM_META, auth=PP.authenticate(tok, b"\x02")),  # other sub
         cm_params(CM_META, auth=PP.authenticate(tok, b"")),
         cm_params(CM_RP_BEGIN, auth=PP.authenticate(tok, b"\x01")),
@@ -274,11 +274,21 @@ def test_pin_auth_checked(dev):
         # MAC without the parameters
         cm_params(CM_CRED_BEGIN, rph, auth=PP.authenticate(tok, b"\x04")),
         cm_params(CM_DELETE, {2: cred_desc(rand(64))}, auth=rand(16)),
+        cm_params(CM_META, token=tok, proto=0),
+        # the token with the other protocol: it was handed out for PP's
+        cm_params(CM_META, auth=PROTOCOLS[3 - PP.VERSION]().authenticate(
+            tok, b"\x01"), proto=3 - PP.VERSION),
     ]
     want = [PIN_REQUIRED, PIN_AUTH_INVALID, PIN_AUTH_INVALID,
             INVALID_PARAMETER, MISSING_PARAMETER, PIN_AUTH_INVALID,
             PIN_AUTH_INVALID, PIN_AUTH_INVALID, PIN_AUTH_INVALID,
-            PIN_AUTH_INVALID, PIN_AUTH_INVALID, PIN_AUTH_INVALID]
+            PIN_AUTH_INVALID, PIN_AUTH_INVALID, PIN_AUTH_INVALID,
+            INVALID_PARAMETER, PIN_AUTH_INVALID]
+    if PP.VERSION == 2:
+        # protocol 2 checks all 32 bytes, not the 16 of protocol 1
+        cases.append(cm_params(CM_META,
+                               auth=PP.authenticate(tok, b"\x01")[:16]))
+        want.append(PIN_AUTH_INVALID)
     for _ in range(2):
         for p, w in zip(cases, want):
             assert dev.cbor(CM, p) == (w, None), (p, hex(w))

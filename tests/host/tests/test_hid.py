@@ -141,7 +141,7 @@ def test_init_and_capabilities(sim):
                             "pinUvAuthToken": True,
                             "credentialMgmtPreview": True}
     assert "FIDO_2_1_PRE" in info.versions
-    assert info.max_msg_size == 1024 and info.pin_uv_protocols == [1]
+    assert info.max_msg_size == 1024 and info.pin_uv_protocols == [2, 1]
 
 
 def test_ping_large(sim):
@@ -878,14 +878,15 @@ def test_no_keepalive_after_response(sim):
     assert KA_CMD not in kinds[last_cbor:]
 
 
-def test_largest_responses_fit_hid_buffer(sim):
+def test_largest_responses_fit_hid_buffer(sim, proto):
     """The transport's response buffer (U2F_APDU_RESP_MIN = 576) holds the
     biggest CTAP2 responses: MC with hmac-secret, GA with full user
-    entity (UV), two hmac-secret salts and numberOfCredentials."""
+    entity (UV), two hmac-secret salts (with PIN protocol 2, after an
+    IV) and numberOfCredentials."""
     dev = sim.device()
     ctap = Ctap2(dev)
-    ClientPin(ctap).set_pin("1234")
-    tok = lambda: ClientPin(ctap).get_pin_token("1234")     # one per request
+    ClientPin(ctap, PP).set_pin("1234")
+    tok = lambda: ClientPin(ctap, PP).get_pin_token("1234")  # one per request
     long = "€" * 100
     for i in range(2):
         cdh = rand()
@@ -900,12 +901,14 @@ def test_largest_responses_fit_hid_buffer(sim):
     enc = PP.encrypt(s, rand(64))
     cdh = rand()
     q = ga_params(cdh=cdh, pin_auth=pin_auth(tok, cdh), ext={
-        "hmac-secret": {1: ka, 2: enc, 3: PP.authenticate(s, enc)}})
+        "hmac-secret": {1: ka, 2: enc, 3: PP.authenticate(s, enc),
+                        4: PP.VERSION}})
     resp = dev.call(CTAPHID.CBOR, bytes([GA]) + cbor.encode(q))
     assert resp[0] == OK, hex(resp[0])
     r = cbor.decode(resp[1:])
     assert r[5] == 2 and len(r[4]["name"].encode()) <= 48
-    assert len(AuthenticatorData(r[2]).extensions["hmac-secret"]) == 64
+    assert len(AuthenticatorData(r[2]).extensions["hmac-secret"]) == \
+        PP.IV_LEN + 64
     print("largest GA response", len(resp))
     resp = dev.call(CTAPHID.CBOR, bytes([GNA]))
     assert resp[0] == OK

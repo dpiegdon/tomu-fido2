@@ -24,7 +24,7 @@ tomu-fido2 is a fork of the U2F firmware from
 
 | | U2F firmware | tomu-fido2 |
 |---|---|---|
-| Protocols | U2F | FIDO2 (CTAP 2.0, with the PIN tokens of CTAP 2.1) and U2F |
+| Protocols | U2F | FIDO2 (CTAP 2.0, with the PIN tokens and PIN protocol 2 of CTAP 2.1) and U2F |
 | Passkeys (discoverable credentials) | no | 32, with listing and deletion |
 | PIN | no | optional |
 | Extensions | none | `hmac-secret`, `credProtect` |
@@ -142,6 +142,12 @@ for one site, for the kind of request it asked for, and only until the
 first request with a touch, the next token, or 10 minutes have passed.
 Details and what remains possible for a program that sees another one's
 requests are in [DESIGN.md](DESIGN.md#security).
+
+The PIN, the token and hmac-secret travel encrypted with one of the two
+PIN protocols of CTAP 2.1, which the program chooses.  The key offers
+both and prefers protocol 2; browsers, OpenSSH, `fido2-token` and
+python-fido2 use it.  Secrets derived with hmac-secret are the same
+with either protocol.
 
 ### SSH
 
@@ -261,7 +267,7 @@ tomu-fido2 is built on:
   arithmetic and the random number generator;
 * **SHA-256** by Brian Gladman, as adapted in Gnuk.
 
-New in tomu-fido2: FIDO2 (`ctap2.c`, CBOR, AES-256 for the PIN protocol,
+New in tomu-fido2: FIDO2 (`ctap2.c`, CBOR, AES-256 for the PIN protocols,
 SHA-512 for Ed25519),
 the flash storage (`store.c`), the reworked CTAPHID transport, changes to
 the inherited code after a security review (each changed file says so in
