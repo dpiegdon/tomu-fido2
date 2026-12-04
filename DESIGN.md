@@ -7,14 +7,17 @@ without a directory are in `src/`.
 
 ## Features
 
-* CTAP 2.0 over USB HID: authenticatorMakeCredential, GetAssertion,
+* CTAP 2.1 over USB HID, announced as `FIDO_2_1` (and `FIDO_2_0`,
+  `FIDO_2_1_PRE`, `U2F_V2`): authenticatorMakeCredential, GetAssertion,
   GetNextAssertion, GetInfo, ClientPIN (set, change, getPINToken,
-  retries) and Reset.  PIN tokens as in CTAP 2.1, with
-  permissions and bound to one relying party
-  (getPinUvAuthTokenUsingPinWithPermissions, option `pinUvAuthToken`),
-  and both PIN/UV auth protocols of CTAP 2.1, 1 and 2 (see "Behaviour
-  and limits").
-* **Setting the first PIN needs a touch** (not in CTAP: see Security).
+  getPinUvAuthTokenUsingPinWithPermissions, retries), Reset,
+  CredentialManagement and Selection.  PIN tokens with permissions,
+  bound to one relying party (option `pinUvAuthToken`), and both PIN/UV
+  auth protocols, 1 and 2 (see "Behaviour and limits").  Where the key
+  deviates from CTAP 2.1, on purpose or for want of room, is listed
+  under [Deviations from CTAP 2.1](#deviations-from-ctap-21).
+* **Setting the first PIN needs a touch** (not in CTAP: see Security and
+  [Deviations](#deviations-from-ctap-21)).
   Programs do not ask for this touch, since no other key needs it: when
   you set a PIN, both LEDs blink and the key waits up to 30 s for you to
   touch it.  Changing the PIN needs the old one, no touch.
@@ -23,14 +26,20 @@ without a directory are in `src/`.
   page's worth is kept free so that space is always reclaimable, i.e. 32
   with the default `RK_PAGES=9` (`4 × (RK_PAGES − 1)`; `RK_PAGES` can be
   2 to 16).  A full store refuses new ones, also the re-registration of
-  an existing account: delete one first.
+  an existing account: delete one first (a deviation, see
+  [Deviations](#deviations-from-ctap-21)).
 * Credential management: list relying parties and passkeys, delete a
-  passkey (`fido2-token -L`, `-L -r`, `-L -k`, `-D -i`, python-fido2's
-  `CredentialManagement`).  This is the
-  prototype of CTAP 2.1 (command 0x41, getInfo version `FIDO_2_1_PRE`
-  and option `credentialMgmtPreview`), authorised with a PIN token with
-  the `cm` permission, without updateUserInformation.  OpenSSH resident keys
-  (`ssh-keygen -O resident`, `-O verify-required`, `ssh-keygen -K`) work.
+  passkey, change its user name and display name (`fido2-token -L`,
+  `-L -r`, `-L -k`, `-D -i`, `-S -c`, python-fido2's
+  `CredentialManagement`).  authenticatorCredentialManagement of CTAP
+  2.1 (command 0x0a, option `credMgmt`), authorised with a PIN token
+  with the `cm` permission, and the same as its prototype (command
+  0x41, version `FIDO_2_1_PRE` and option `credentialMgmtPreview`),
+  which older clients use and which also takes getPINToken's tokens.
+  OpenSSH resident keys (`ssh-keygen -O resident`, `-O
+  verify-required`, `ssh-keygen -K`) work.
+* authenticatorSelection (command 0x0b): waits for a touch, as browsers
+  ask every key they see when they want the user to pick one.
 * ES256 (ECDSA P-256 / SHA-256) and EdDSA (Ed25519, RFC 8032).
   makeCredential takes the first of the two in the platform's
   pubKeyCredParams; getInfo lists both (`algorithms`, ES256 first, the
@@ -63,10 +72,28 @@ without a directory are in `src/`.
   30 s.  U2F hosts poll: the first poll is refused, and a touch counts
   while the host keeps polling (the request is forgotten after half a
   second without traffic).
+* A touch that does not come within the 30 s ends makeCredential and
+  getAssertion with CTAP2_ERR_OPERATION_DENIED (CTAP 2.1, 6.1.2 step 14,
+  6.2.2 step 9; also the zero-length pinUvAuthParam that some platforms
+  send to let the user pick a key), and a makeCredential whose
+  excludeList names a credential of this key with
+  CTAP2_ERR_CREDENTIAL_EXCLUDED, touched or not (6.1.2 step 13).
+  authenticatorSelection, authenticatorReset and the touch for the first
+  PIN answer CTAP2_ERR_USER_ACTION_TIMEOUT.  A CTAPHID_CANCEL ends any
+  of them with CTAP2_ERR_KEEPALIVE_CANCEL.  What clients make of this:
+  Chromium and Firefox end the request with "not allowed" (Chromium
+  used to keep its dialog open after CTAP2_ERR_USER_ACTION_TIMEOUT
+  until the site's own timeout), python-fido2 reports it as a bad
+  request instead of a timeout, and OpenSSH (`sk-usbhid.c`) takes
+  CTAP2_ERR_OPERATION_DENIED for "PIN required": `ssh-keygen` and `ssh`
+  then ask for a PIN, also on a key without one, instead of saying that
+  the key was not touched.
 * `"up": false` (an assertion without touch) is honoured, also for
   discoverable credentials (OpenSSH uses it to ask whether a key
   exists), but never with hmac-secret: that is refused with
-  CTAP2_ERR_UNSUPPORTED_OPTION.  This rules out setups that derive a
+  CTAP2_ERR_UNSUPPORTED_OPTION, as CTAP 2.1, 12.5 has it.  makeCredential
+  with `"up": false`, and an `"rk"` option in getAssertion, are refused
+  (CTAP2_ERR_INVALID_OPTION, CTAP2_ERR_UNSUPPORTED_OPTION).  This rules out setups that derive a
   secret without touch, such as
   `systemd-cryptenroll --fido2-with-user-presence=no`.  Such a request
   never counts as user verification, even with a valid pinAuth (which a
@@ -79,7 +106,9 @@ without a directory are in `src/`.
   it sends the real request, and it gives credProtect 3 to passkeys of
   sites that require user verification.  Whoever replays a pinAuth can
   thus confirm that a credential whose ID they already know is on this
-  key, nothing more.  An invalid pinAuth is still an error.
+  key, nothing more.  An invalid pinAuth is still an error.  (A
+  deviation from CTAP 2.1, which lets such a request verify the user:
+  see [Deviations](#deviations-from-ctap-21).)
 * OpenSSH and this rule: OpenSSH looks a resident key up that way before
   making one, and never finds its own keys (they have credProtect 2, and
   with the PIN given the lookup gets no UV).  A second `ssh-keygen -O
@@ -94,10 +123,14 @@ without a directory are in `src/`.
   nothing against a program that gets one touch from you.**  The level
   is fixed when the credential is made and is part of its key derivation
   (see Internals).
-* No built-in user verification (`uv` option): use a PIN.
+* No built-in user verification: getInfo has no `uv` option, and a
+  request with `"uv": true` is refused with CTAP2_ERR_INVALID_OPTION
+  unless it carries a pinUvAuthParam, which takes precedence.  Use a
+  PIN.
 * Once a PIN is set, it is required to make credentials and to use
-  discoverable credentials (allowList-less GetAssertion).  User name and
-  display name are returned only after PIN verification.
+  discoverable credentials (allowList-less GetAssertion; the latter is
+  a deviation, see [Deviations](#deviations-from-ctap-21)).  User name
+  and display name are returned only after PIN verification.
 * Stored user name is truncated to 48 bytes, displayName to 36 bytes,
   never inside a character; user ID up to 64 bytes.  Names that are not
   valid UTF-8 or contain control characters (C0, DEL) are not stored.  A
@@ -105,7 +138,8 @@ without a directory are in `src/`.
   characters is refused (CTAP1_ERR_INVALID_PARAMETER): credential
   management lists RP IDs, and terminal tools print them.  Control
   characters here are C0, DEL, C1 and the bidirectional overrides and
-  isolates (U+202A to U+202E, U+2066 to U+2069).
+  isolates (U+202A to U+202E, U+2066 to U+2069).  (All of this deviates
+  from CTAP 2.1: see [Deviations](#deviations-from-ctap-21).)
 * 8 PIN retries in total; after 3 wrong PINs in a row the key has to be
   replugged.
 * authenticatorReset must be requested within about 10 s of plugging in
@@ -121,15 +155,24 @@ without a directory are in `src/`.
   credential, which then comes first.  Credential management lists the
   passkeys of a relying party in the same order (CTAP sets no order
   there) and the relying parties in no particular order.
-* authenticatorGetNextAssertion works for 30 s after the request and
-  until another message is processed; only the first assertion carries
-  an hmac-secret output.  The same holds for the GetNext sub-commands of
-  credential management.
+* authenticatorGetNextAssertion works for 30 s after the request or the
+  getNextAssertion before it (CTAP 2.1, 6.3), and until another message
+  is processed; only the first assertion carries an hmac-secret output.
+  The same holds for the GetNext sub-commands of credential management.
 * Credential management needs the PIN for everything, even for the
   number of stored passkeys; without a PIN set it is refused (but see
   Security: a PIN can be set with one touch).  Wrong
   pinUvAuthParams are refused without counting as PIN attempts, as
-  everywhere else.  Relying party IDs longer than 32 bytes are listed in
+  everywhere else.  Command 0x0a takes only tokens with the `cm`
+  permission, the prototype 0x41 also getPINToken's (older clients get
+  their token that way).  updateUserInformation (subcommand 7) replaces
+  the user name and display name of a passkey; a name that is absent or
+  empty is removed, and names are stored as by makeCredential (below).
+  The user ID must be the stored one (else CTAP1_ERR_INVALID_PARAMETER).
+  Nothing else changes: the credential ID, key, algorithm, credProtect
+  level, hmac-secret outputs and the passkey's place in the order of
+  creation stay.  It works with a full store too; a power loss leaves
+  the old or the new names (see "Internals").  Relying party IDs longer than 32 bytes are listed in
   the shortened form CTAP 2.1 prescribes (`…` plus the end of the ID,
   keeping a `scheme:` prefix), except that a character is never cut in
   two (the spec's algorithm can do that); the full ID is used for
@@ -148,7 +191,9 @@ without a directory are in `src/`.
   CTAP2_ERR_UNAUTHORIZED_PERMISSION, permissions 0 with
   CTAP1_ERR_INVALID_PARAMETER, both before the PIN is looked at;
   undefined bits are ignored.  getPINToken (subcommand 5), which older
-  clients use, gives `mc`, `ga` and `cm`.  The rules:
+  clients use, gives `mc` and `ga`, and the right to use the prototype
+  of credential management (command 0x41), which CTAP 2.1 lets such
+  tokens use; command 0x0a refuses them.  The rules:
   * There is one token.  Each one handed out (5 or 9) is a new random
     value and replaces the one before; a PIN change, a reset and a power
     cycle end it.  A wrong PIN leaves it alone.
@@ -156,12 +201,14 @@ without a directory are in `src/`.
     it was handed out (counted by the firmware in half seconds).
   * One given without an RP ID (and getPINToken's) is bound to the RP of
     the first makeCredential or getAssertion it is used with.
-  * A makeCredential, or a getAssertion with a touch, uses it up: after
-    the touch it is refused for everything.  A getAssertion without a
-    touch does not (clients ask that way, with the same token or
-    pinAuth, which of an account's credentials are on the key before
-    they send the real request), nor does a makeCredential that ends
-    with CTAP2_ERR_CREDENTIAL_EXCLUDED or a request whose touch times out.
+  * A touch for a makeCredential or getAssertion uses it up, whether
+    the request used the token or not (CTAP 2.1, 6.1.2 step 14 and
+    6.2.2 step 9): after the touch it is refused for everything.  A
+    getAssertion without a touch does not (clients ask that way, with
+    the same token or pinAuth, which of an account's credentials are on
+    the key before they send the real request), nor does a
+    makeCredential that ends with CTAP2_ERR_CREDENTIAL_EXCLUDED or a
+    request whose touch does not come.
   * Credential management with a token bound to an RP: only the
     credentials of that RP are listed or deleted; the counts and the list
     of RPs are refused.  Credential management does not use a token up,
@@ -170,18 +217,15 @@ without a directory are in `src/`.
     another RP gets CTAP2_ERR_PIN_AUTH_INVALID, as an invalid pinAuth
     does, and costs no PIN attempt.
 
-  Where this differs from CTAP 2.1: `cm` is granted although getInfo
-  announces only the prototype of credential management (CTAP ties `cm`
-  to the option `credMgmt`, but Chromium asks for it for the prototype),
-  and getPINToken's tokens carry `cm` (CTAP 2.1 has the prototype command
-  accept any token).  Subcommand 9 answers CTAP2_ERR_PIN_NOT_SET on a key
-  without a PIN, as getPINToken does, and like it checks for a blocked
-  PIN after the key agreement, not before.  Consequence of the 10
-  minutes: chrome://settings/securityKeys keeps the token it got when the
-  PIN was entered, and deleting a passkey there more than 10 minutes
-  later fails; open the page again.  getInfo does not claim `FIDO_2_1`:
-  that needs authenticatorCredentialManagement (0x0a) as well, which the
-  key does not have.
+  Where this differs from CTAP 2.1 is listed under
+  [Deviations](#deviations-from-ctap-21) (the prototype 0x41 refuses
+  tokens of subcommand 9 without `cm`; subcommands 4, 5 and 9 answer
+  CTAP2_ERR_PIN_NOT_SET on a key without a PIN).  A blocked PIN
+  (CTAP2_ERR_PIN_BLOCKED, and CTAP2_ERR_PIN_AUTH_BLOCKED until the next
+  power cycle) is reported before the key agreement.  Consequence of the
+  10 minutes: chrome://settings/securityKeys keeps the token it got when
+  the PIN was entered, and deleting a passkey there more than 10 minutes
+  later fails; open the page again.
 * PIN/UV auth protocols (CTAP 2.1, 6.5.6 and 6.5.7): getInfo lists
   `pinUvAuthProtocols` [2, 1], protocol 2 first, the one CTAP 2.1 makes
   mandatory for `FIDO_2_1` keys and the one the clients prefer anyway: Chromium takes the
@@ -213,26 +257,34 @@ without a directory are in `src/`.
     the key agreement key with it, and the two protocols derive unrelated keys
     from the shared point (SHA-256 of it against HKDF) and expect other
     lengths, so that what was made for one protocol is not valid as the
-    other.
+    other.  (Listed under [Deviations](#deviations-from-ctap-21).)
   * A token works only with the protocol it was handed out with; with
     the other its pinUvAuthParam is CTAP2_ERR_PIN_AUTH_INVALID.  CTAP 2.1
     has a token per protocol, but handing out one resets all of them, so
     at most one token is valid at any time: the key keeps one, and which
-    protocol it belongs to.
+    protocol it belongs to.  (Listed under
+    [Deviations](#deviations-from-ctap-21).)
   * A pinUvAuthProtocol other than 1 or 2 is CTAP1_ERR_INVALID_PARAMETER
     and a missing one CTAP2_ERR_MISSING_PARAMETER, before anything else
     is looked at (makeCredential and getAssertion: when a pinUvAuthParam
     is sent; Chromium sends the protocol with hmac-secret also without
-    one, which is no error).  Fields whose length is wrong for the
-    protocol (pinUvAuthParam, newPinEnc, pinHashEnc of ClientPIN;
-    saltEnc, saltAuth of hmac-secret) are CTAP2_ERR_MISSING_PARAMETER at
-    once, as they always were with protocol 1: before the key agreement
-    and the touch, and without counting a PIN attempt.  CTAP 2.1 would
-    look at most of them later and answer CTAP2_ERR_PIN_AUTH_INVALID or
-    CTAP1_ERR_INVALID_PARAMETER, a wrong-length pinHashEnc even as a
-    wrong PIN.  A wrong-length pinUvAuthParam in makeCredential,
-    getAssertion and credential management is CTAP2_ERR_PIN_AUTH_INVALID,
-    as in CTAP 2.1.
+    one, which is no error).  getPINRetries needs none.  Fields whose
+    length is wrong for the protocol are looked at where CTAP 2.1 does:
+    a pinUvAuthParam of another length does not verify
+    (CTAP2_ERR_PIN_AUTH_INVALID, no PIN attempt counted); a pinHashEnc
+    that does not decrypt to the 16 bytes of a PIN hash is a wrong PIN
+    (an attempt counted); a newPinEnc that does not decrypt is
+    CTAP2_ERR_PIN_AUTH_INVALID, one that does not decrypt to 64 bytes
+    CTAP1_ERR_INVALID_PARAMETER; a saltAuth of hmac-secret that does not
+    verify is CTAP2_ERR_PIN_AUTH_INVALID and salts that do not decrypt to
+    32 or 64 bytes CTAP1_ERR_INVALID_PARAMETER, both after the touch.  A
+    member of hmac-secret that is missing is CTAP2_ERR_MISSING_PARAMETER
+    before the touch.
+* A new PIN is at least 4 Unicode code points (getInfo `minPINLength`)
+  and at most 63 bytes, padded with zero bytes to 64.  A zero byte
+  followed by more of the PIN is refused (CTAP2_ERR_PIN_POLICY_VIOLATION,
+  an additional constraint CTAP 2.1 allows) rather than taken as the end
+  of the PIN.
 * **Deleting or replacing a passkey revokes it on this key.**  Its ID is
   accepted only while the passkey is stored: afterwards an allowList, an
   excludeList, U2F and hmac-secret all treat it as unknown, and the
@@ -259,6 +311,155 @@ without a directory are in `src/`.
 * CTAPHID channels do not separate programs from each other: every
   program with access to the key can use any channel and sees all
   responses.
+
+## Deviations from CTAP 2.1
+
+The key announces `FIDO_2_1`.  This is every place where it does not
+do what the CTAP 2.1 specification (Proposed Standard, errata edition)
+says, or not all of what it describes, with the section concerned.
+Section numbers are those of that text.
+
+### Deliberate hardening
+
+These make the key stricter than CTAP 2.1, on purpose; they stay.
+
+1. **The first PIN needs a touch.**  6.5.5.5 sets a PIN without user
+   presence.  Here setPIN waits up to 30 s for a touch (both LEDs blink)
+   and otherwise ends with CTAP2_ERR_USER_ACTION_TIMEOUT; changing the
+   PIN needs the old one, no touch.  Why: without it any program could
+   set a PIN on a key that has none and then list, delete and use every
+   passkey, credProtect 3 included, without the user noticing (see
+   Security).
+2. **A request without a touch never verifies the user.**  6.2.2 steps 6
+   and 9 let a getAssertion with `"up": false` and a valid
+   pinUvAuthParam set the UV flag, return user names and find
+   discoverable credentials of every credProtect level.  Here such a
+   request gets no UV flag and no names, finds no discoverable
+   credential once a PIN is set, and finds credProtect 2 and 3
+   credentials only by their ID in the allowList; the valid
+   pinUvAuthParam still lets it use a credProtect 3 credential named in
+   the allowList (Chromium asks that way which of an account's
+   credentials are on the key) and an invalid one is still an error.
+   Why: a pinUvAuthParam is a MAC over the clientDataHash only, so a
+   program that saw one can repeat it while the token lives; without a
+   touch it would verify nobody (see "Behaviour", Security).
+3. **Once a PIN is set, no discoverable credential is found without
+   it.**  6.2.2 step 7 finds discoverable credentials with credProtect 1
+   without user verification.  Here a getAssertion without allowList
+   finds nothing unless it carries a valid pinUvAuthParam and gets a
+   touch (CTAP2_ERR_NO_CREDENTIALS).  Why: holding the key should not be
+   enough to learn which accounts live on it.
+4. **RP IDs are never cut inside a character.**  6.8.7 gives code that
+   cuts long RP IDs at fixed byte offsets, which can split a UTF-8
+   character.  Here the prefix ends and the suffix starts at a
+   character boundary, so the stored (listed) RP ID can be a few bytes
+   shorter than 32.  Why: credential management lists RP IDs as text,
+   and invalid UTF-8 breaks clients that decode it.
+
+### Other deviations
+
+5. **One key agreement key for both PIN/UV auth protocols.**  6.5.5.1,
+   6.5.6 and 6.5.7 give each protocol its own key (initialize,
+   regenerate).  Here getKeyAgreement answers the same key for 1 and 2,
+   and a wrong PIN with either replaces it.  Why: a second key would
+   take 32 bytes of RAM, which the key does not have.  No client
+   notices (see "Behaviour").
+6. **One PIN token, tagged with its protocol.**  6.5.2.1 and 6.5.4 keep a
+   pinUvAuthToken per protocol (all of them reset whenever one is
+   handed out).  Here there is one token and a bit naming the protocol
+   it was handed out with; with the other protocol its pinUvAuthParam
+   is CTAP2_ERR_PIN_AUTH_INVALID.  Why: RAM; as handing out a token
+   resets those of all protocols, only one can be valid at a time
+   anyway.
+7. **The prototype credential management (0x41) refuses a token of
+   getPinUvAuthTokenUsingPinWithPermissions without `cm`.**  6.13: the
+   prototype asks for no permission.  Here it takes a token with `cm`
+   or one of getPINToken (which 6.13 names as compatible), and refuses
+   one obtained with other permissions only (CTAP2_ERR_PIN_AUTH_INVALID),
+   and one bound to an RP for anything but that RP's credentials, as
+   0x0a does.  Why: a token that its client asked for `mc` or `ga` only
+   should not open credential management.
+8. **CTAP2_ERR_PIN_NOT_SET on a key without a PIN.**  6.1.2 step 11 and
+   6.2.2 step 6 skip the pinUvAuthParam when no PIN is set (the request
+   goes on without user verification); 6.8.2 to 6.8.6 would answer
+   CTAP2_ERR_PIN_AUTH_INVALID; 6.5.5.6 and 6.5.5.7 do not say.  Here a
+   pinUvAuthParam on a key without a PIN, in makeCredential,
+   getAssertion and credential management, and changePIN, getPINToken
+   and getPinUvAuthTokenUsingPinWithPermissions on such a key, answer
+   CTAP2_ERR_PIN_NOT_SET, as CTAP 2.0 did (OpenSK does the same in
+   makeCredential).  Why:
+   the platform is told what is wrong instead of having a pinUvAuthParam
+   silently ignored.
+9. **hmac-secret without its pinUvAuthProtocol (key 4) and with a
+   32-byte saltAuth is taken as protocol 2.**  12.5: an absent protocol
+   means 1.  Why: Firefox (authenticator-rs 0.6.2) leaves the key out
+   whenever it has no PIN token, also after a key agreement with
+   protocol 2; a 32-byte saltAuth can only be protocol 2's.
+10. **Stored names are shorter, and only acceptable text is stored.**
+    6.1.2 step 17 stores the user entity; WebAuthn (Level 2, 5.4.1 and
+    5.4.3), to which CTAP 2.1 refers for it, lets an authenticator
+    truncate `name` and `displayName` to 64 bytes, not less (for
+    `displayName`: "MUST accept and store a 64-byte minimum length").  Here the user name is cut to
+    48 bytes and the display name to 36, at a character boundary, and a
+    name that is not valid UTF-8 or contains control characters (C0,
+    DEL, C1, bidirectional overrides and isolates) is not stored at all
+    (makeCredential and updateUserInformation alike).  A discoverable
+    credential whose RP ID is such text is refused
+    (CTAP1_ERR_INVALID_PARAMETER).  Why: a stored credential is a
+    256-byte slot, and every name is shown again later, by clients and
+    terminal tools.
+11. **Re-registering an account on a full store is refused.**  6.1.2
+    step 17 overwrites the existing credential of the same RP and user
+    ID and answers CTAP2_ERR_KEY_STORE_FULL only when there is no room.
+    Here the new credential is written before the old one is deleted, so
+    with every slot in use it is refused with CTAP2_ERR_KEY_STORE_FULL;
+    delete a passkey first.  Why: a power loss in between then leaves
+    both credentials, never neither.  (updateUserInformation works on a
+    full store.)
+12. **`clientPin` is false until a PIN is set.**  9 asks a `FIDO_2_1` key
+    with `rk` to "include the clientPin option ID ... with the value
+    true".  Here it is false on a key without a PIN, as 6.4 defines the
+    option ("present and set to false: ... capable of accepting a PIN
+    ... PIN has not been set yet") and as every key reports it.
+    (Whether 9 means support or a set PIN is not clear; the key does
+    support the PIN, so this is listed for completeness.)
+13. **Optional features that are absent** (none of them is required for
+    `FIDO_2_1`; getInfo does not announce them, and their commands answer
+    CTAP1_ERR_INVALID_COMMAND or CTAP2_ERR_INVALID_SUBCOMMAND): built-in
+    user verification (`uv`, getPinUvAuthTokenUsingUvWithPermissions,
+    getUVRetries), authenticatorConfig (0x0d; and with it
+    enterprise attestation, `alwaysUv`, setMinPINLength,
+    `forcePINChange`), authenticatorLargeBlobs (0x0c) and
+    the largeBlobKey extension, authenticatorBioEnrollment (0x09, 0x40),
+    the credBlob and minPinLength extensions, the options `uvAcfg`,
+    `uvBioEnroll`, `makeCredUvNotRqd`, `noMcGaPermissionsWithClientPin`
+    and `ep`, and the CTAPHID_LOCK command.  The permissions `be`,
+    `lbw` and `acfg` are refused (CTAP2_ERR_UNAUTHORIZED_PERMISSION) and
+    an enterpriseAttestation parameter is CTAP1_ERR_INVALID_PARAMETER,
+    as 6.5.5.7.2 and 6.1.2 step 9 require of a key without them.
+
+### Choices CTAP 2.1 leaves open
+
+Not deviations, but what a client may notice:
+
+* Credential management lists a relying party's passkeys newest first,
+  as getAssertion returns them (6.8.4 sets no order), and the relying
+  parties in no particular order.
+* No cached user presence: the user present time limit of 6.5.2.1 is
+  zero, so every request that needs a touch asks for one.  A token has
+  30 s to its first use and lives 10 minutes from when it was handed
+  out (the defaults of 6.5.2.1), with no rolling timer.
+* A new PIN with a zero byte inside is refused
+  (CTAP2_ERR_PIN_POLICY_VIOLATION, an additional constraint 6.5.5.5
+  allows).
+* A blocked PIN (CTAP2_ERR_PIN_AUTH_BLOCKED, three wrong PINs since
+  power-up) is reported before the key agreement, as the used-up
+  retries are.
+* authenticatorReset is accepted within about 10 s of plugging in and
+  needs a touch (6.6).
+* An empty allowList is taken as an allowList that names nothing
+  (CTAP2_ERR_NO_CREDENTIALS), not as an absent one; 6.2.2 step 7 covers
+  a non-empty and an absent one only.  Clients leave an empty list out.
 
 ## Bootloader
 
@@ -476,11 +677,12 @@ after flashing.
   storage takes the top of the flash: 1 page device key, 2 pages state
   log (counter, PIN hash, retries), `RK_PAGES` pages of resident
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
-  and about 1.7 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
+  and about 1 KiB is free for code (Ed25519 took 4.4 KiB: SHA-512
   1.5 KiB, of which 0.7 KiB constants; curve arithmetic 2.3 KiB, of
   which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
   tokens 440 bytes; PIN protocol 2 664 bytes; returning credentials
-  newest first 56 bytes).  The header's erase masks are
+  newest first 56 bytes; the rest of CTAP 2.1, `FIDO_2_1`, 656 bytes,
+  about half of it updateUserInformation).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
@@ -530,15 +732,28 @@ after flashing.
   that does not erase stops it after one try).  A replacement whose old
   record worn flash will not let go of is undone (the new record is
   removed and makeCredential fails), so a replaced credential never
-  stays usable.  A slot whose level bits read 0 (the firmware writes 1
+  stays usable.  updateUserInformation (`rk_update`) changes a record
+  the way a collection moves a page, after a collection that completed
+  (else it fails): the valid records of the credential's page are
+  copied into the free page and read back, the updated record instead
+  of the old one (same nonce, stamp, level and algorithm; only the names
+  differ), then the page is erased, which also overwrites the old names.
+  A power loss in between leaves a page of copies, the updated record
+  counting as a copy of the old one, which the next collection erases
+  (old names) or the original page half cleared, which it erases (new
+  names): never neither, never both after the next start-up.  It needs
+  no slot of its own, so it works with a full store, and costs one page
+  erase, as a deletion does.  Worn flash that will not clear the old
+  record's marker can leave both, as it can leave copies of a
+  collection.  A slot whose level bits read 0 (the firmware writes 1
   to 3) is dead.  One page's worth of
   slots is kept free so that this always works: with fewer credentials than the capacity a
   new one can always be stored, whatever was stored, deleted or
   interrupted before (three free slots would do without power losses,
   not with them; see `rk_store` in `store.c`).  `tests/host/storecheck.c`
-  checks all of this against a model under power cuts at every point,
-  early-cut erases and worn flash.  There is no wear levelling: every
-  registration, re-registration or deletion of a passkey costs about one
+  checks all of this, updates included, against a model under power
+  cuts at every point, early-cut erases and worn flash.  There is no wear levelling: every
+  registration, re-registration, deletion or renaming of a passkey costs about one
   page erase (measured: 9 998 erases for 10 000 of them with
   `RK_PAGES=8`), and half of them fall on the last credential page.
   With the 20 000 erase cycles the EFM32HG datasheet gives (as we
@@ -620,7 +835,12 @@ after flashing.
   `-fcallgraph-info=su`, the indirect calls of the HMAC code resolved:
   the thread function, ctap2_process, getAssertion and the ECDSA
   signature; the ECDH of hmac-secret below getAssertion is 72 bytes less
-  deep, that of ClientPIN 96 bytes less).  PIN protocol 2 added 16
+  deep, that of ClientPIN 104 bytes less; credential management, with
+  the public key of a listed passkey, 496 bytes less, and its
+  updateUserInformation, which holds a 256-byte record on the stack in
+  a function of its own, below nothing but the flash writes, about 1200
+  bytes less).  CTAP 2.1 (`FIDO_2_1`) left the deepest path as it was
+  and made ClientPIN's 8 bytes shallower.  PIN protocol 2 added 16
   bytes to it, the IV of the hmac-secret output in getAssertion's
   frame; the 64-byte shared secret of protocol 2 is never held: the
   key agreement leaves 32 bytes (SHA-256 of the x coordinate for

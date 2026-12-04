@@ -24,8 +24,8 @@ tomu-fido2 is a fork of the U2F firmware from
 
 | | U2F firmware | tomu-fido2 |
 |---|---|---|
-| Protocols | U2F | FIDO2 (CTAP 2.0, with the PIN tokens and PIN protocol 2 of CTAP 2.1) and U2F |
-| Passkeys (discoverable credentials) | no | 32, with listing and deletion |
+| Protocols | U2F | FIDO2, CTAP 2.1 (`FIDO_2_1`) with additional hardening (below), and U2F |
+| Passkeys (discoverable credentials) | no | 32, with listing, renaming and deletion |
 | PIN | no | optional |
 | Extensions | none | `hmac-secret`, `credProtect` |
 | Algorithms | ES256 (ECDSA P-256) | ES256 and EdDSA (Ed25519); U2F ES256 only |
@@ -33,6 +33,19 @@ tomu-fido2 is a fork of the U2F firmware from
 | Storage | device key and counter | device key, counter, PIN state and passkeys; consistent after a power cut at any moment |
 | Bootloader | Toboot | toboot-strict 3.0 or later |
 | Secrets at a firmware update | whatever the bootloader leaves | always erased before the new firmware is written |
+
+The additional hardening, where the key is stricter than CTAP 2.1:
+
+* setting the first PIN needs a touch;
+* a request without a touch never counts as user verification: no UV
+  flag, no account names, no discovery of passkeys;
+* once a PIN is set, no passkey is discovered without it;
+* a shortened site name (RP ID) in the list of passkeys never ends in
+  half a character.
+
+These, and the few places where the key otherwise does less than CTAP
+2.1 describes, are listed in [Deviations from CTAP
+2.1](DESIGN.md#deviations-from-ctap-21).
 
 Credentials are ES256 (ECDSA P-256) or EdDSA (Ed25519), whichever of the
 two the website or program lists first; U2F uses ES256 only.  EdDSA
@@ -184,6 +197,9 @@ Stored SSH keys and passkeys are listed with `fido2-token -L -r
 /dev/hidraw5` (the sites; SSH keys are under `ssh:`) and `fido2-token
 -L -k ssh: /dev/hidraw5`, and deleted with `fido2-token -D -i
 <credential id> /dev/hidraw5`.  A deleted key stops working.
+`fido2-token -S -c -i <credential id> -k <user id> -n <name> -p
+<display name> /dev/hidraw5` renames one (the IDs in base64, as the
+listing shows them); the key itself stays the same.
 
 ### Wiping the key
 

@@ -52,6 +52,64 @@
   Each stored passkey carries a creation stamp for this, which never
   leaves the key; the stored displayName is now cut to 36 bytes
   instead of 40.  Costs 56 bytes of flash and no RAM.
+- CTAP 2.1: getInfo announces `FIDO_2_1` (besides `FIDO_2_0`,
+  `FIDO_2_1_PRE` and `U2F_V2`), the option `credMgmt` and
+  `minPINLength` 4.  Where the key deviates from CTAP 2.1, its
+  hardening included, is listed in DESIGN.md, "Deviations from CTAP
+  2.1".  What is new:
+  - authenticatorCredentialManagement under its final command number
+    0x0a, which takes only PIN tokens with the `cm` permission.  The
+    prototype 0x41 stays and still takes getPINToken's tokens; those no
+    longer carry `cm`, so 0x0a refuses them (CTAP2_ERR_PIN_AUTH_INVALID).
+    Chromium, python-fido2, libfido2 (`fido2-token`, OpenSSH) now use
+    0x0a.
+  - updateUserInformation (0x0a and 0x41, subcommand 7, `fido2-token -S
+    -c`): a passkey's user name and display name can be changed; it
+    keeps its ID, key, credProtect level, hmac-secret outputs and its
+    place in the order of creation.  Works with a full store; a power
+    loss leaves the old or the new names.
+  - authenticatorSelection (0x0b): a touch to pick a key.
+  - A touch that does not come within 30 s ends makeCredential and
+    getAssertion (also the zero-length pinUvAuthParam probe) with
+    CTAP2_ERR_OPERATION_DENIED instead of CTAP2_ERR_USER_ACTION_TIMEOUT;
+    a credential in the excludeList gives CTAP2_ERR_CREDENTIAL_EXCLUDED
+    also when the touch does not come.  Chromium and Firefox now end the
+    request at once; OpenSSH takes CTAP2_ERR_OPERATION_DENIED as "PIN
+    required" and asks for a PIN when a key was not touched.  Reset,
+    authenticatorSelection and the first PIN keep
+    CTAP2_ERR_USER_ACTION_TIMEOUT.
+  - `"uv": true` is CTAP2_ERR_INVALID_OPTION (was
+    CTAP2_ERR_UNSUPPORTED_OPTION), and ignored with a pinUvAuthParam;
+    makeCredential with `"up": false` is CTAP2_ERR_INVALID_OPTION (was
+    made with a touch), an `"rk"` option in getAssertion
+    CTAP2_ERR_UNSUPPORTED_OPTION (was ignored), an enterpriseAttestation
+    parameter CTAP1_ERR_INVALID_PARAMETER (was ignored), and an element
+    of pubKeyCredParams without `alg` or `type`
+    CTAP2_ERR_MISSING_PARAMETER (was skipped).  The checks of
+    makeCredential and getAssertion come in the order CTAP 2.1 gives.
+  - Any touch for a makeCredential or getAssertion ends the PIN token,
+    also when the request did not use it (only the requests that used
+    it did).
+  - getNextAssertion's 30 s start again with each getNextAssertion.
+  - ClientPIN: getPINRetries needs no pinUvAuthProtocol (was
+    CTAP2_ERR_MISSING_PARAMETER).  A blocked PIN is reported before the
+    key agreement.  Fields of the wrong length are looked at where CTAP
+    2.1 does, after the key agreement, instead of
+    CTAP2_ERR_MISSING_PARAMETER at once: a pinUvAuthParam that does not
+    verify is CTAP2_ERR_PIN_AUTH_INVALID; a pinHashEnc of the wrong
+    length counts as a wrong PIN (CTAP2_ERR_PIN_INVALID, one attempt
+    used); a newPinEnc that does not decrypt is
+    CTAP2_ERR_PIN_AUTH_INVALID, one not of 64 bytes
+    CTAP1_ERR_INVALID_PARAMETER.  A new PIN with a zero byte inside is
+    refused (CTAP2_ERR_PIN_POLICY_VIOLATION); it was cut at the zero.
+  - hmac-secret: a saltAuth of the wrong length is
+    CTAP2_ERR_PIN_AUTH_INVALID and salts of the wrong length
+    CTAP1_ERR_INVALID_PARAMETER, after the touch (both were
+    CTAP2_ERR_MISSING_PARAMETER before it).
+  - Credential management answers CTAP2_ERR_PIN_NOT_SET only after the
+    pinUvAuthProtocol is checked.
+  Costs 656 bytes of flash (about 1 KiB is left), no RAM; the deepest
+  stack path is unchanged.
 
 ## 1.0.1
 
