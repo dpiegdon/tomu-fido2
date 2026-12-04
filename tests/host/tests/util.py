@@ -8,6 +8,9 @@ import os
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey, Ed25519PublicKey)
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature, encode_dss_signature)
 from fido2 import cbor
@@ -111,7 +114,15 @@ def ga_params(rp="example.com", allow=None, cdh=None, up=None, uv=None,
 # ---------------------------------------------------------------------------
 # Verification (independent of the firmware: python cryptography)
 
-def cose_pub(cose):
+def cose_pub(cose, alg=None):
+    """The public key in a COSE_Key: P-256 for ES256 (-7), Ed25519 for
+    EdDSA (-8); with ALG, it must be that one."""
+    assert alg in (None, cose[3])
+    if cose[3] == -8:
+        assert set(cose) == {1, 3, -1, -2}
+        assert cose[1] == 1 and cose[-1] == 6 and len(cose[-2]) == 32
+        return Ed25519PublicKey.from_public_bytes(cose[-2])
+    assert set(cose) == {1, 3, -1, -2, -3}
     assert cose[1] == 2 and cose[3] == -7 and cose[-1] == 1
     assert len(cose[-2]) == 32 and len(cose[-3]) == 32
     # Raises if the point is not on P-256.
@@ -121,6 +132,11 @@ def cose_pub(cose):
 
 
 def verify_sig(pub, msg, sig):
+    if isinstance(pub, Ed25519PublicKey):
+        # EdDSA: R || S, nothing else (RFC 8032, COSE and WebAuthn).
+        assert len(sig) == 64
+        pub.verify(sig, msg)
+        return
     # Strict, minimal DER.
     assert len(sig) <= 72
     r, s = decode_dss_signature(sig)
@@ -128,8 +144,24 @@ def verify_sig(pub, msg, sig):
     pub.verify(sig, msg, ec.ECDSA(hashes.SHA256()))
 
 
-def check_mc(resp, rp, cdh, flags=UP | AT, ext=None):
-    """Verify a makeCredential response; returns (cred_id, pubkey, ad)."""
+def raw_pub(pub):
+    """Comparable form of a public key of either kind."""
+    return pub.public_bytes(serialization.Encoding.X962
+                            if isinstance(pub, ec.EllipticCurvePublicKey)
+                            else serialization.Encoding.Raw,
+                            serialization.PublicFormat.UncompressedPoint
+                            if isinstance(pub, ec.EllipticCurvePublicKey)
+                            else serialization.PublicFormat.Raw)
+
+
+def ed25519_pub(seed):
+    """The Ed25519 public key of a 32-byte private key (seed)."""
+    return Ed25519PrivateKey.from_private_bytes(seed).public_key()
+
+
+def check_mc(resp, rp, cdh, flags=UP | AT, ext=None, alg=-7):
+    """Verify a makeCredential response made with ALG (COSE: -7 ES256,
+    -8 EdDSA); returns (cred_id, pubkey, ad)."""
     assert set(resp.keys()) == {1, 2, 3}
     assert resp[1] == "packed"
     adb = resp[2]
@@ -141,11 +173,10 @@ def check_mc(resp, rp, cdh, flags=UP | AT, ext=None):
     assert len(cd.aaguid) == 16
     assert bytes(cd.aaguid) == bytes.fromhex("941516fd44feda7aa5cd1a1c73be58da")
     assert len(cd.credential_id) == 64
-    pub = cose_pub(dict(cd.public_key))
-    assert set(dict(cd.public_key).keys()) == {1, 3, -1, -2, -3}
+    pub = cose_pub(dict(cd.public_key), alg)
     att = resp[3]
     assert set(att.keys()) == {"alg", "sig"}, "self attestation has no x5c"
-    assert att["alg"] == -7
+    assert att["alg"] == alg
     verify_sig(pub, adb + cdh, att["sig"])
     # And fido2's own verifier agrees.
     from fido2.attestation import PackedAttestation

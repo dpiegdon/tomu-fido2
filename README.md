@@ -28,13 +28,17 @@ tomu-fido2 is a fork of the U2F firmware from
 | Passkeys (discoverable credentials) | no | 32, with listing and deletion |
 | PIN | no | optional |
 | Extensions | none | `hmac-secret`, `credProtect` |
-| OpenSSH | `ecdsa-sk` | `ecdsa-sk`, also resident and PIN-protected keys |
+| Algorithms | ES256 (ECDSA P-256) | ES256 and EdDSA (Ed25519); U2F ES256 only |
+| OpenSSH | `ecdsa-sk` | `ecdsa-sk` and `ed25519-sk`, also resident and PIN-protected keys |
 | Storage | device key and counter | device key, counter, PIN state and passkeys; consistent after a power cut at any moment |
 | Bootloader | Toboot | toboot-strict 3.0 or later |
 | Secrets at a firmware update | whatever the bootloader leaves | always erased before the new firmware is written |
 
-Only ES256 (ECDSA P-256) is supported.  There is no built-in user
-verification other than the PIN.
+Credentials are ES256 (ECDSA P-256) or EdDSA (Ed25519), whichever of the
+two the website or program lists first; U2F uses ES256 only.  EdDSA
+needs about a second of computing per login on this CPU, ES256 a little
+over half a second (estimates, see [DESIGN.md](DESIGN.md)).  There is no
+built-in user verification other than the PIN.
 
 ## Why: the threat model
 
@@ -141,7 +145,8 @@ OpenSSH 8.3 or later.  Each step asks for one touch (green LED).
 ssh-keygen -t ecdsa-sk -f ~/.ssh/id_tomu
 ```
 
-creates a key pair whose private half stays in the Tomu.  The file
+creates a key pair whose private half stays in the Tomu (`-t
+ed25519-sk` works as well; signing takes longer).  The file
 `~/.ssh/id_tomu` holds only a handle that is useless without the key
 and a touch, so the passphrase `ssh-keygen` offers for it can stay
 empty.  Put `~/.ssh/id_tomu.pub` into `authorized_keys` as usual.
@@ -155,7 +160,8 @@ Options (they can be combined):
   cd ~/.ssh && ssh-keygen -K    # needs a PIN on the key; no touch
   ```
 
-  This writes `id_ecdsa_sk_rk*` files for every SSH key on the Tomu.
+  This writes `id_ecdsa_sk_rk*` (and `id_ed25519_sk_rk*`) files for every
+  SSH key on the Tomu.
   Without a PIN on the key it fails with "invalid format".  A second
   resident key for the same user name replaces the first one without
   asking; give each its own name with `-O user=NAME`.
@@ -245,11 +251,12 @@ tomu-fido2 is built on:
   NIIBE Yutaka (Flying Stone Technology), the thread library; its own
   README is [chopstx/README](chopstx/README);
 * **[Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG** by NIIBE
-  Yutaka (Free Software Initiative of Japan): P-256 arithmetic and the
-  random number generator;
+  Yutaka (Free Software Initiative of Japan): P-256 and Ed25519
+  arithmetic and the random number generator;
 * **SHA-256** by Brian Gladman, as adapted in Gnuk.
 
-New in tomu-fido2: FIDO2 (`ctap2.c`, CBOR, AES-256 for the PIN protocol),
+New in tomu-fido2: FIDO2 (`ctap2.c`, CBOR, AES-256 for the PIN protocol,
+SHA-512 for Ed25519),
 the flash storage (`store.c`), the reworked CTAPHID transport, changes to
 the inherited code after a security review (each changed file says so in
 its header), and the tests.  The history of the upstream repositories is

@@ -232,7 +232,8 @@ ctr_next (void)
 
 /*
  * A valid credential: complete (marker written last), with every length
- * in range and a credProtect level (the firmware always writes 1 to 3).
+ * in range, a credProtect level (the firmware always writes 1 to 3) and
+ * a known algorithm.
  * A slot that fails the second test, which only damaged flash can
  * produce, is dead everywhere: responses never read past it, garbage
  * collection reclaims it, and cleared level bits never make a hidden
@@ -243,7 +244,8 @@ rk_ok (const struct rk *p)
 {
   return p->marker == RK_VALID && p->uid_len <= RK_UID_MAX
          && p->name_len <= RK_NAME_MAX && p->disp_len <= RK_DISP_MAX
-         && p->rp_id_len <= RK_RP_ID_MAX && p->cred_protect;
+         && p->rp_id_len <= RK_RP_ID_MAX && p->cred_protect
+         && p->alg <= RK_ED25519;
 }
 
 const struct rk *
@@ -571,7 +573,8 @@ store_init (void)
  * KIND is the domain of the derivation: CRED_PLAIN derives what every
  * version of this firmware has derived, the other kinds append their
  * number to the input, so that a credential ID of one kind is never
- * accepted as another.
+ * accepted as another.  The algorithm is part of the kind: an Ed25519
+ * ID is never taken for an ES256 one, nor the other way round.
  */
 void
 cred_derive (const uint8_t *app_id, const uint8_t *nonce, uint8_t kind,
@@ -593,17 +596,26 @@ cred_new (const uint8_t *app_id, uint8_t kind, uint8_t *cred_id,
   return 0;
 }
 
+/* The kind of the resident credential in slot P (with P NULL: what a
+   resident ID without a slot is checked as). */
+static uint8_t
+rk_kind (const struct rk *p)
+{
+  return p ? CRED_RK (rk_protect (p)) | (rk_ed25519 (p) ? CRED_ED25519 : 0)
+         : CRED_RK (1);
+}
+
 void
 rk_derive (const struct rk *p, uint8_t *priv, uint8_t *tag)
 {
-  cred_derive (p->rp_id_hash, p->nonce, CRED_RK (rk_protect (p)), priv, tag);
+  cred_derive (p->rp_id_hash, p->nonce, rk_kind (p), priv, tag);
 }
 
 int
 cred_check (const uint8_t *app_id, const uint8_t *cred_id, uint8_t *priv,
             const struct rk **rk)
 {
-  uint8_t kinds[3], key[KEY_SIZE], tag[HASH_SIZE];
+  uint8_t kinds[5], key[KEY_SIZE], tag[HASH_SIZE];
   const struct rk *p = NULL, *slot = NULL;
   int match = -1;
   unsigned i;
@@ -612,15 +624,18 @@ cred_check (const uint8_t *app_id, const uint8_t *cred_id, uint8_t *priv,
    * The same work whatever the ID turns out to be: the whole store is
    * scanned and every kind derived, so that the time taken does not
    * tell a plain, a resident (live or deleted) and a credProtect 3 ID
-   * apart.  A resident ID is derived with the level of the slot that
-   * holds its nonce, or level 1 if there is none (and then refused).
+   * apart, nor an ES256 and an Ed25519 one.  A resident ID is derived
+   * with the level and algorithm of the slot that holds its nonce, or as
+   * ES256 with level 1 if there is none (and then refused).
    */
   while ((p = rk_find (p, app_id)) != NULL)
     if (!slot && memcmp (p->nonce, cred_id + HASH_SIZE, NONCE_SIZE) == 0)
       slot = p;
   kinds[0] = CRED_PLAIN;
   kinds[1] = CRED_UV;
-  kinds[2] = CRED_RK (slot ? rk_protect (slot) : 1);
+  kinds[2] = CRED_PLAIN | CRED_ED25519;
+  kinds[3] = CRED_UV | CRED_ED25519;
+  kinds[4] = rk_kind (slot);
   for (i = 0; i < sizeof (kinds); i++)
     {
       cred_derive (app_id, cred_id + HASH_SIZE, kinds[i], key, tag);
@@ -632,9 +647,12 @@ cred_check (const uint8_t *app_id, const uint8_t *cred_id, uint8_t *priv,
     }
   memset (key, 0, sizeof (key));
   if (rk)
-    *rk = match == 2 ? slot : NULL;
-  return match == 0 ? 1 : match == 1 ? 3
-         : match == 2 && slot ? rk_protect (slot) : -1;
+    *rk = match == 4 ? slot : NULL;
+  if (match < 0 || (match == 4 && !slot))
+    return -1;
+  /* CRED_PLAIN is level 1, CRED_UV 3, CRED_RK (l) l. */
+  i = kinds[match];
+  return (i & CRED_ED25519) | (CRED_LEVEL (i) ? CRED_LEVEL (i) : 1);
 }
 
 void

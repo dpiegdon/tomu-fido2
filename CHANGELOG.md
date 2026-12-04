@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased
+
+- EdDSA (Ed25519, COSE -8) credentials besides ES256: makeCredential
+  takes the first of the two the platform lists, so `ssh-keygen -t
+  ed25519-sk` and websites that prefer EdDSA get Ed25519 keys.  Also for
+  passkeys, with the PIN, credProtect and hmac-secret; credential
+  management shows each credential's key with its algorithm.  getInfo
+  lists the algorithms (ES256 first).  U2F stays ES256 only and refuses
+  EdDSA credential IDs.  Credentials and passkeys made by earlier
+  versions are ES256 credentials as before, with the same keys.  An
+  EdDSA login takes longer than an ES256 one (about a second instead of
+  half a second, estimated): the public key, which Ed25519 signs over,
+  is not stored and is computed again each time.  Free flash for code
+  goes down from about 7.3 KiB to about 2.8 KiB.
+
 ## 1.0.1
 
 - Works with Firefox.  Firefox (159 and later, on Linux) gives up on a

@@ -64,6 +64,9 @@ def valid_requests(d):
         rk=True, ext={"hmac-secret": True}, exclude=[rand(64), cid])))
     out.append(bytes([MC]) + enc(mc_params(
         params=[EDDSA, ES256], uv=False, pin_auth=rand(16))))
+    out.append(bytes([MC]) + enc(mc_params(
+        rk=True, params=[EDDSA], ext={"hmac-secret": True, "credProtect": 2},
+        user=b"ed")))
     out.append(bytes([GA]) + enc(ga_params(allow=[rand(16), cid], up=False)))
     ext, _ = hmac_ext(d, [rand(), rand()], {4: 1})
     out.append(bytes([GA]) + enc(ga_params(allow=[cid], ext=ext)))

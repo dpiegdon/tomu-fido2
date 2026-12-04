@@ -85,7 +85,10 @@ struct rk
   uint8_t nonce[NONCE_SIZE];    /* credential ID = tag || nonce */
   uint8_t uid_len;
   uint8_t name_len;
-  uint8_t disp_len;
+  uint8_t disp_len : 6;         /* up to RK_DISP_MAX */
+  /* RK_ES256 or RK_ED25519; others make the slot invalid.  Records of
+     versions without Ed25519 have 0 there. */
+  uint8_t alg : 2;
   uint8_t rp_id_len : 6;        /* up to RK_RP_ID_MAX */
   /* credProtect level 1..3; 0 (never written) makes the slot invalid.
      Set by the firmware from a checked value, not host data as such. */
@@ -98,6 +101,10 @@ struct rk
 
 _Static_assert (sizeof (struct rk) == 256, "struct rk size");
 _Static_assert (RK_RP_ID_MAX < 64, "rp_id_len has 6 bits");
+_Static_assert (RK_DISP_MAX < 64, "disp_len has 6 bits");
+
+#define RK_ES256        0
+#define RK_ED25519      1
 
 /* Next valid slot after PREV (NULL to start) for RP_ID_HASH (NULL: for
    any RP). */
@@ -108,6 +115,8 @@ const struct rk *rk_find (const struct rk *prev, const uint8_t *rp_id_hash);
 int rk_store (struct rk *rk);
 /* credProtect level of a stored credential, 1..3 (0 is an invalid slot). */
 #define rk_protect(p) ((p)->cred_protect)
+/* Is the stored credential an Ed25519 one? */
+#define rk_ed25519(p) ((p)->alg == RK_ED25519)
 /* Garbage collection; call before deleting credentials, so that no
    credential is left twice by an interrupted earlier collection.
    Returns 0, or -1 if worn out flash stopped it. */
@@ -135,6 +144,10 @@ void store_reset (void);
 #define CRED_UV         3       /* non-resident, credProtect 3 */
 /* resident with credProtect level L (1..3): valid while its slot exists */
 #define CRED_RK(l)      (0x10 | (l))
+/* Added to one of the above: an Ed25519 credential, whose private key
+   is the seed of RFC 8032.  Without it, ES256 (the key is the P-256
+   scalar). */
+#define CRED_ED25519    0x20
 /* Make a credential of KIND: random nonce, ID and private key. */
 int cred_new (const uint8_t *app_id, uint8_t kind, uint8_t *cred_id,
               uint8_t *priv);
@@ -144,12 +157,14 @@ void cred_derive (const uint8_t *app_id, const uint8_t *nonce, uint8_t kind,
 /* cred_derive for the resident credential in slot P. */
 void rk_derive (const struct rk *p, uint8_t *priv, uint8_t *tag);
 /* Check a CRED_ID_SIZE credential ID presented for APP_ID and derive its
-   private key.  Returns its credProtect level (1..3), or -1 if it is not
-   a credential of this device for APP_ID or a resident credential that
-   no longer exists.  *RK (RK may be NULL) is set to the slot of a
-   resident credential, else NULL. */
+   private key.  Returns its credProtect level (1..3), plus CRED_ED25519
+   for an Ed25519 credential, or -1 if it is not a credential of this
+   device for APP_ID or a resident credential that no longer exists.  *RK
+   (RK may be NULL) is set to the slot of a resident credential, else
+   NULL. */
 int cred_check (const uint8_t *app_id, const uint8_t *cred_id, uint8_t *priv,
                 const struct rk **rk);
+#define CRED_LEVEL(c)   ((c) & 3)
 /* hmac-secret CredRandom for the credential with TAG (the first half of
    its ID), separate for UV / no UV.  OUT may be TAG. */
 void cred_random (const uint8_t *tag, uint8_t uv, uint8_t *out);

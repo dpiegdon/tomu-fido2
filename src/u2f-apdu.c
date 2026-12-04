@@ -6,7 +6,7 @@
  *
  * Modified 2026 for tomu-fido2 by David Piegdon <dgit@piegdon.de>:
  * storage and key handles moved to store.c, touch handling, only
- * credentials which need no user verification.
+ * ES256 credentials which need no user verification.
  *
  * This file is a part of U2F firmware for STM32
  *
@@ -320,9 +320,10 @@ u2f_apdu_dispatch (const uint8_t *apdu, uint32_t len,
           return U2F_SW_WRONG_LENGTH;
         if (resp_max < sizeof (U2F_AUTHENTICATE_RESP))
           return U2F_SW_WRONG_DATA;
-        /* Key handles of other authenticators, deleted passkeys and
-           credentials which need user verification (credProtect 3):
-           wrong data. */
+        /* Key handles of other authenticators, deleted passkeys,
+           credentials which need user verification (credProtect 3) and
+           Ed25519 credentials (cred_check () adds CRED_ED25519 to the
+           level): wrong data. */
         ret = req->keyHandleLen != CRED_ID_SIZE ? -1
               : cred_check (req->appId, req->keyHandle, private, NULL);
         if (ret != 1 && ret != 2)

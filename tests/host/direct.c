@@ -26,6 +26,8 @@
 #include "aes.h"
 #include "cbor.h"
 #include "sha256.h"
+#include "sha512.h"
+#include "ecc.h"
 #include "sys.h"
 
 static uint8_t touch_mode;      /* 0 touch, 1 timeout, 2 cancel */
@@ -502,12 +504,40 @@ main (int argc, char **argv)
           aes256_cbc (data, resp, len - 33, data[32]);
           reply (0, resp, len - 33);
           break;
-        case 'H':               /* 'h' data -> sha256; 'm' key32 data */
+        case 'H':               /* 'h' data -> sha256; 'm' key32 data;
+                                   's' data -> sha512 */
           if (data[0] == 'h')
             sha256 (data + 1, len - 1, resp);
+          else if (data[0] == 's')
+            sha512 (data + 1, len - 1, resp);
           else
             hmac2 (data + 1, data + 33, len - 33, NULL, 0, resp);
-          reply (0, resp, 32);
+          reply (0, resp, data[0] == 's' ? 64 : 32);
+          break;
+        case 'D':               /* Ed25519: 'p' seed32 -> public key;
+                                   's' seed32 | with_pub | split (4) | msg
+                                   -> signature of msg, given as two parts
+                                   split there, the public key passed in
+                                   if with_pub */
+          if (data[0] == 'p')
+            {
+              ed25519_public (data + 1, resp);
+              reply (0, resp, 32);
+            }
+          else
+            {
+              uint32_t split, mlen = len - 38;
+              uint8_t *m = malloc (mlen ? mlen : 1);
+              memcpy (&split, data + 34, 4);
+              memcpy (m, data + 38, mlen);
+              if (data[33])
+                ed25519_public (data + 1, resp + 64);
+              ed25519_sign (data + 1, data[33] ? resp + 64 : NULL,
+                            m, split, split < mlen ? m + split : NULL,
+                            mlen - split, resp);
+              free (m);
+              reply (0, resp, 64);
+            }
           break;
         case 'Z':
           fuzz (data, len);

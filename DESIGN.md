@@ -27,12 +27,18 @@ without a directory are in `src/`.
   and option `credentialMgmtPreview`), authorised with the PIN protocol 1
   token, without updateUserInformation.  OpenSSH resident keys
   (`ssh-keygen -O resident`, `-O verify-required`, `ssh-keygen -K`) work.
-* ES256 (ECDSA P-256 / SHA-256) only.  "packed" self attestation for
-  FIDO2, the certificate generated in `tools/cert/` for U2F.
+* ES256 (ECDSA P-256 / SHA-256) and EdDSA (Ed25519, RFC 8032).
+  makeCredential takes the first of the two in the platform's
+  pubKeyCredParams; getInfo lists both (`algorithms`, ES256 first, the
+  faster one here).  EdDSA public keys are COSE OKP keys, signatures the
+  raw 64 bytes.  "packed" self attestation for FIDO2 (with the
+  credential's algorithm), the certificate generated in `tools/cert/`
+  for U2F.  U2F is ES256 only: it answers an EdDSA credential ID like
+  an unknown key handle.
 * U2F keeps working.  U2F key handles and CTAP2 credential IDs use the
   same format, so either protocol can use credentials made with the other,
-  except those with credProtect 3, which need user verification and are
-  never accepted over U2F.
+  except those with credProtect 3, which need user verification, and
+  EdDSA ones; neither is ever accepted over U2F.
 * CTAPHID: PING, MSG, CBOR, INIT, WINK, CANCEL, KEEPALIVE.
   Keepalives go out when a FIDO2 request is taken up, every 100 ms
   while it waits for a touch, and about every 100 ms while it computes:
@@ -40,7 +46,8 @@ without a directory are in `src/`.
   scalar multiplication (always the same steps, whatever the scalar).
   One multiplication takes from half a second (public key, signature)
   to more than two (key exchange), and Firefox gives up on a key that
-  is silent for 2 s.  U2F has no keepalives.
+  is silent for 2 s.  U2F has no keepalives.  See "Timing" under
+  Internals.
 
 ### Behaviour and limits
 
@@ -290,34 +297,45 @@ after flashing.
   the three kinds of credential:
 
   ```
-  private key   = HMAC-SHA-256(K, A || nonce)          non-resident, credProtect 1 or 2, U2F
-                = HMAC-SHA-256(K, A || nonce || 0x03)  non-resident, credProtect 3
-                = HMAC-SHA-256(K, A || nonce || 0x1L)  resident, credProtect L (1 to 3)
+  private key   = HMAC-SHA-256(K, A || nonce)          ES256, non-resident, credProtect 1 or 2, U2F
+                = HMAC-SHA-256(K, A || nonce || 0x03)  ES256, non-resident, credProtect 3
+                = HMAC-SHA-256(K, A || nonce || 0x1L)  ES256, resident, credProtect L (1 to 3)
+                = HMAC-SHA-256(K, A || nonce || 0x20)  EdDSA, non-resident, credProtect 1 or 2
+                = HMAC-SHA-256(K, A || nonce || 0x23)  EdDSA, non-resident, credProtect 3
+                = HMAC-SHA-256(K, A || nonce || 0x3L)  EdDSA, resident, credProtect L (1 to 3)
   tag           = HMAC-SHA-256(K, private key || A)
   credential ID = tag || nonce                         (64 bytes)
   CredRandom    = HMAC-SHA-256(K, tag || uv)           uv = 0x04 after PIN verification, else 0x00
   hmac-secret   = HMAC-SHA-256(CredRandom, salt)
   ```
 
-  The kinds are kept apart because HMAC-SHA-256 with the secret key `K`
-  is a pseudo-random function and every kind feeds it a different input
-  for the private key (64 bytes, or 65 bytes ending in a different
-  byte); the tag message is 64 bytes for all of them.  An ID therefore
-  verifies under exactly one kind, so the kind, and with it "resident"
-  and the credProtect level, is authenticated by the ID itself.  A
+  For ES256 the private key is the P-256 scalar, for EdDSA the 32-byte
+  Ed25519 private key (the seed of RFC 8032, which is hashed with
+  SHA-512 into the scalar and the nonce prefix).  The kinds are kept
+  apart because HMAC-SHA-256 with the secret key `K` is a pseudo-random
+  function and every kind feeds it a different input for the private
+  key (64 bytes, or 65 bytes ending in a different byte); the tag
+  message is 64 bytes for all of them.  An ID therefore verifies under
+  exactly one kind, so the kind, and with it the algorithm, "resident"
+  and the credProtect level, is authenticated by the ID itself: an
+  EdDSA ID is never taken for an ES256 one or the other way round.  A
   resident ID is accepted only while a slot with its RP ID hash and
-  nonce exists, and only with the level that slot holds.  A presented
-  ID is checked against all kinds and the whole store every time, so
-  that the time taken does not tell the kinds apart.  **This is an interface and will not change**:
+  nonce exists, and only with the level and algorithm that slot holds.
+  A presented ID is checked against all kinds and the whole store every
+  time (five derivations: the four non-resident kinds and the resident
+  kind of the slot that holds its nonce, if any), so that the time
+  taken does not tell the kinds apart.  **This is an interface and will not change**:
   applications use hmac-secret outputs as key material, and relying
   parties hold the public keys.  A firmware update that keeps the device
   key (see "Injecting the device key") gives the same answers as before.
   `tests/host/tests/test_ctap2.py::test_derivation_is_stable` and
   `tests/host/tests/test_credprotect.py::test_derivation_of_resident_and_protected`
-  hold every version to that.  (The resident and credProtect-3 kinds were
+  hold every version to that, and `tests/host/tests/test_eddsa.py::test_derivation`
+  the EdDSA kinds.  (The resident and credProtect-3 kinds were
   introduced together with credential management; resident credentials
   made by earlier versions, which were erased by the update anyway, used
-  the first line.)
+  the first line.  The EdDSA kinds came with EdDSA; the ES256 ones did
+  not change.)
 
 * Flash (1 KiB pages): the bootloader occupies pages 0 to 7.  The
   firmware starts at page 8 (0x2000) with its header at offset 0x94
@@ -325,7 +343,9 @@ after flashing.
   storage takes the top of the flash: 1 page device key, 2 pages state
   log (counter, PIN hash, retries), `RK_PAGES` pages of resident
   credentials.  With the default `RK_PAGES=9` that is pages 52 to 63,
-  and about 7.3 KiB are free for code.  The header's erase masks are
+  and about 2.8 KiB are free for code (Ed25519 took 4.4 KiB: SHA-512
+  1.5 KiB, of which 0.7 KiB constants; curve arithmetic 2.3 KiB, of
+  which 1 KiB table; the rest in CTAP2 and the store).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`
@@ -334,9 +354,12 @@ after flashing.
   programming time.  A
   resident credential slot (256 bytes, `struct rk`): marker, RP ID hash,
   nonce, the lengths of user ID, name, display name and RP ID (the RP ID
-  length shares its byte with the 2-bit credProtect level), RP ID (32),
+  length shares its byte with the 2-bit credProtect level, the display
+  name length with the 2-bit algorithm: 0 ES256, 1 EdDSA), RP ID (32),
   name (48), user ID (64), display name (40).  A slot whose
-  lengths are out of range (damaged flash) counts as dead everywhere.
+  lengths are out of range or whose algorithm is 2 or 3 (damaged flash)
+  counts as dead everywhere.  Slots written by versions without EdDSA
+  have algorithm 0 and are ES256 credentials as before.
   **This format changed with credential management** (the slot held the
   full 64-byte credential ID and no RP ID before); flashing erases the
   storage anyway, so there is nothing to convert.  Deleting a credential
@@ -377,6 +400,39 @@ after flashing.
   records are read back after writing.  If one does not take (worn out
   flash), the key falls back to what flash holds and refuses the
   operation: no PIN attempt and no signature without a stored record.
+* Ed25519 (`ecc-ed25519.c`, `mod25638.c`, `sha512.c`): Gnuk's field
+  arithmetic modulo 2^255-19 (redundant, modulo 2^256-38) and point
+  formulas, with a fixed-base comb of one table of 16 points (4 teeth 64
+  bits apart: 64 doublings and 64 additions per multiplication) instead
+  of Gnuk's three, to save 2 KiB of flash.  Every point taken from the
+  table is read by going through the whole table, so no memory address
+  depends on the scalar, and nothing branches on secret data.  The
+  inversion at the end is `mod_inv` of `mod.c`, as for P-256: a fixed
+  number of steps (766), each doing the same sequence of operations
+  whichever case applies, the choice between equivalent operations made
+  by branches on the operands' bits; it is not strictly constant time
+  (a taken branch costs more cycles than one not taken on this CPU),
+  the same as for P-256.  Scalars are reduced modulo the group order
+  bit by bit (512 rounds of a shift and a conditional subtraction, no
+  branches).  Signing needs the public key, which is not stored: an
+  assertion therefore computes it again, two multiplications in all;
+  makeCredential passes on the one it has just computed.  The message
+  (authenticator data in the response buffer, clientDataHash in the
+  request or the getNextAssertion state) is hashed twice where it lies,
+  without a copy.  SHA-512 is a small loop (1.5 KiB with its constants,
+  the message schedule kept in the 128-byte block buffer).
+* Timing.  Measured on the key for P-256: a multiplication of the
+  generator (public key, ECDSA signature) about 0.57 s, the key exchange
+  more than 2 s.  Ed25519 has not been timed on the key; from operation
+  counts (a multiplication: 834 field multiplications, 320 squarings and
+  about 4600 additions or subtractions including the inversion, against
+  639, 317 and about 30 000 for P-256, whose reduction is mostly
+  additions) one Ed25519 multiplication is estimated at 0.35 to 0.7 s,
+  most likely about 0.4 s, and the reductions and SHA-512 of a
+  signature at a few tens of ms.  So an EdDSA makeCredential takes
+  no longer than an ES256 one (two multiplications each), an EdDSA
+  assertion about 0.8 to 1.4 s against 0.6 s for ES256.  Each
+  multiplication sends 4 keepalives, about every 100 ms.
 * RAM: the first 8 bytes belong to the bootloader's boot token
   (`struct toboot_runtime`); the linker script starts the firmware's RAM
   after it.  Once the storage is initialised, the firmware clears the
@@ -397,7 +453,11 @@ after flashing.
   is about 2100 bytes plus a 36-byte exception frame (from
   `-fcallgraph-info=su`: the thread function, ctap2_process,
   getAssertion and then, equally deep, either the ECDH of hmac-secret or
-  the ECDSA signature).  The keepalives sent from within a scalar
+  the ECDSA signature).  The Ed25519 signature needs about 790 bytes
+  below the function that calls it, the ECDSA one about 1420, so EdDSA
+  did not make it deeper (the ECDSA path keeps its hash at the end of
+  the signature buffer, so that the added EdDSA branch costs it no
+  stack).  The keepalives sent from within a scalar
   multiplication do not add to it: sending one needs about 200 bytes
   below `compute_kP`, the arithmetic below it more.  The enumeration state of
   getNextAssertion and credential management is shared (40 bytes); it

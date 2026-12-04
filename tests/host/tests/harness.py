@@ -54,10 +54,12 @@ def rk_fields(raw):
     """Decode a raw 256-byte slot."""
     assert len(raw) == 256
     f = {k: raw[o:o + n] for k, (o, n) in RK_LAYOUT.items()}
-    # rp_id_len: 6 bits, the top 2 are the reserved credProtect level
+    # rp_id_len: 6 bits, the top 2 are the reserved credProtect level;
+    # disp_len: 6 bits, the top 2 the algorithm (0 ES256, 1 Ed25519)
     f["cred_protect"] = f["rp_id_len"][0] >> 6
+    f["alg"] = f["disp_len"][0] >> 6
     for k in ("uid", "name", "disp", "rp_id"):
-        n = f[k + "_len"][0] & (0x3f if k == "rp_id" else 0xff)
+        n = f[k + "_len"][0] & (0x3f if k in ("rp_id", "disp") else 0xff)
         f[k] = f[k][:n]
     return f
 
@@ -254,6 +256,20 @@ class Direct:
 
     def hmac(self, key, data):
         return self._op(b"H", b"m" + key + data)
+
+    def sha512(self, data):
+        return self._op(b"H", b"s" + data)
+
+    def ed25519_public(self, seed):
+        return self._op(b"D", b"p" + seed)
+
+    def ed25519_sign(self, seed, msg, split=None, with_pub=False):
+        """Signature of MSG, handed to the firmware as two parts split at
+        SPLIT (default: all in the first), the public key computed first
+        and passed in if WITH_PUB."""
+        split = len(msg) if split is None else split
+        return self._op(b"D", b"s" + seed + bytes([with_pub])
+                        + struct.pack("<I", split) + msg)
 
     def fuzz(self, corpus, iters, seed, with_pin=False):
         d = struct.pack("<QIB", seed, iters, int(with_pin))

@@ -57,9 +57,9 @@ class Env:
         r.prompts = open(self.prompts).read()
         return r
 
-    def keygen(self, name, *opts, **kw):
+    def keygen(self, name, *opts, kind="ecdsa-sk", **kw):
         path = os.path.join(self.tmp, name)
-        r = self.run(SSH_KEYGEN, "-t", "ecdsa-sk", "-f", path, "-N", "",
+        r = self.run(SSH_KEYGEN, "-t", kind, "-f", path, "-N", "",
                      *opts, **kw)
         return r, path
 
@@ -180,6 +180,44 @@ def test_resident_keys_with_pin(env):
     cm.delete_cred(creds[b"vr".ljust(32, b"\0")][7])
     assert not env.sign(k2)
     assert not env.sign(vr)
+    assert env.sign(k4)
+
+
+def test_ed25519_sk(env):
+    """ed25519-sk keys (EdDSA credentials) next to ecdsa-sk ones: made,
+    signing, resident with the PIN, downloaded, listed and deleted."""
+    r, k1 = env.keygen("k1", kind="ed25519-sk")
+    assert r.returncode == 0, r.stderr
+    assert open(k1 + ".pub").read().startswith("sk-ssh-ed25519@openssh.com ")
+    assert env.sign(k1)
+    r, k2 = env.keygen("k2", "-O", "verify-required", kind="ed25519-sk")
+    assert r.returncode == 0, r.stderr
+    assert not env.sign(k2)
+    ClientPin(env.ctap()).set_pin(PIN)
+    assert env.sign(k2)
+    assert not env.sign(k2, pin="9999")
+    r, k3 = env.keygen("k3", "-O", "resident", "-O", "user=ed",
+                       kind="ed25519-sk")
+    assert r.returncode == 0, r.stderr
+    r, k4 = env.keygen("k4", "-O", "resident", "-O", "user=ec")
+    assert r.returncode == 0, r.stderr
+    assert env.sign(k3) and env.sign(k4) and env.sign(k1)
+    dl = os.path.join(env.tmp, "dl")
+    os.mkdir(dl)
+    r = env.run(SSH_KEYGEN, "-K", "-N", "", cwd=dl)
+    assert r.returncode == 0, r.stderr
+    got = sorted(f for f in os.listdir(dl) if f.endswith(".pub"))
+    assert got == ["id_ecdsa_sk_rk_ec.pub", "id_ed25519_sk_rk_ed.pub"]
+    assert pubkey(os.path.join(dl, "id_ed25519_sk_rk_ed")) == pubkey(k3)
+    assert env.sign(os.path.join(dl, "id_ed25519_sk_rk_ed"))
+    ctap = env.ctap()
+    tok = ClientPin(ctap).get_pin_token(PIN)
+    cm = CredentialManagement(ctap, PP, tok)
+    creds = {c[6]["id"]: c for c in cm.enumerate_creds(h("ssh:"))}
+    ed = creds[b"ed".ljust(32, b"\0")]
+    assert ed[8][3] == -8 and creds[b"ec".ljust(32, b"\0")][8][3] == -7
+    cm.delete_cred(ed[7])
+    assert not env.sign(k3)
     assert env.sign(k4)
 
 

@@ -20,7 +20,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 16 touches, 3 replugs.
+Takes about five minutes: 18 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in ../host/
                                 (developers; needs "make test" first)
@@ -33,8 +33,9 @@ import sys
 import threading
 import time
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography import x509
 
 from fido2.ctap import CtapError
@@ -66,6 +67,7 @@ RP = "hwtest.example"
 # still there, or taps again, must not count for the next request.
 MANUAL_PAUSE = 0.5
 ES256 = [{"type": "public-key", "alg": -7}]
+EDDSA = [{"type": "public-key", "alg": -8}]
 PP = PinProtocolV1()
 PIN1, PIN2 = "1234", "tomu-4711"
 
@@ -310,16 +312,31 @@ def expect_error(code, fn, *a, **kw):
 
 
 def cose_pub(cose):
+    if cose.get(3) == -8:
+        assert cose[1] == 1 and cose[-1] == 6, cose       # OKP, Ed25519
+        return Ed25519PublicKey.from_public_bytes(cose[-2])
     return ec.EllipticCurvePublicNumbers(
         int.from_bytes(cose[-2], "big"), int.from_bytes(cose[-3], "big"),
         ec.SECP256R1()).public_key()
 
 
 def verify(pub, msg, sig):
-    pub.verify(sig, msg, ec.ECDSA(hashes.SHA256()))
+    if isinstance(pub, Ed25519PublicKey):
+        assert len(sig) == 64, "EdDSA signature of %d bytes" % len(sig)
+        pub.verify(sig, msg)
+    else:
+        pub.verify(sig, msg, ec.ECDSA(hashes.SHA256()))
 
 
-def check_attestation(att, cdh, flags):
+def same_key(a, b):
+    if isinstance(a, Ed25519PublicKey):
+        raw = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return isinstance(b, Ed25519PublicKey) and \
+            a.public_bytes(*raw) == b.public_bytes(*raw)
+    return a.public_numbers() == b.public_numbers()
+
+
+def check_attestation(att, cdh, flags, alg=-7):
     """Packed self attestation; returns (credential id, public key)."""
     ad = att.auth_data
     assert att.fmt == "packed", att.fmt
@@ -328,8 +345,9 @@ def check_attestation(att, cdh, flags):
     cd = ad.credential_data
     assert bytes(cd.aaguid) == AAGUID
     assert len(cd.credential_id) == 64
+    assert cd.public_key[3] == alg, cd.public_key[3]
     pub = cose_pub(cd.public_key)
-    assert att.att_stmt["alg"] == -7 and "x5c" not in att.att_stmt
+    assert att.att_stmt["alg"] == alg and "x5c" not in att.att_stmt
     verify(pub, bytes(ad) + cdh, att.att_stmt["sig"])
     return cd.credential_id, pub
 
@@ -368,6 +386,7 @@ def t_info(k, S):
     assert i.options.get("rk") is True and i.options.get("up") is True
     assert i.pin_uv_protocols == [1]
     assert i.max_msg_size == 1024
+    assert [a["alg"] for a in i.algorithms] == [-7, -8], i.algorithms
 
 
 def t_transport(k, S):
@@ -614,7 +633,7 @@ def t_credman(k, S):
         cid, pub = S["users"][uid]
         assert c[7]["id"] == cid
         assert c[6]["name"] in ("Alice", "Bob")
-        assert cose_pub(c[8]).public_numbers() == pub.public_numbers()
+        assert same_key(cose_pub(c[8]), pub)
         assert c[10] == 1, "credProtect level %r" % c.get(10)
     # Delete the passkey that was not used for hmac-secret.
     other = next(u for u in S["users"] if u != S["hs_uid"])
@@ -653,6 +672,54 @@ def t_cred_protect(k, S):
     S["cid3"] = cid
 
 
+def t_eddsa(k, S):
+    # EdDSA (Ed25519): chosen when the platform lists it first; a passkey
+    # with hmac-secret and the PIN.  The times are those of the whole
+    # request, touch included.
+    cdh = rand()
+    t0 = time.monotonic()
+    att = k.ctap.make_credential(
+        cdh, {"id": RP, "name": "hwtest"},
+        {"id": b"edward", "name": "Edward", "displayName": "Edward"},
+        EDDSA + ES256, extensions={"hmac-secret": True}, options={"rk": True},
+        on_keepalive=k.ka("register an EdDSA passkey"),
+        **k.pin_auth(S["token"], cdh))
+    say("        makeCredential: %.2f s" % (time.monotonic() - t0))
+    cid, pub = check_attestation(att, cdh, UP | UV | AT | ED, alg=-8)
+    S["cid_ed"] = cid
+    ext, dec = k.hmac_ext(S["salt"])
+    cdh = rand()
+    t0 = time.monotonic()
+    a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)], extensions=ext,
+                             on_keepalive=k.ka("login with the EdDSA passkey"),
+                             **k.pin_auth(S["token"], cdh))
+    say("        getAssertion with hmac-secret: %.2f s"
+        % (time.monotonic() - t0))
+    check_assertion(a, cdh, pub, UP | UV | ED)
+    assert len(dec(a.auth_data.extensions["hmac-secret"])) == 32
+    # without a touch, timed without one
+    k.env.no_touch()
+    try:
+        cdh = rand()
+        t0 = time.monotonic()
+        a = k.ctap.get_assertion(RP, cdh, allow_list=[cred(cid)],
+                                 options={"up": False})
+        say("        getAssertion without touch: %.2f s"
+            % (time.monotonic() - t0))
+        check_assertion(a, cdh, pub, 0)
+    finally:
+        k.env.done_no_touch()
+    # listed with its algorithm; U2F does not know it
+    cm = CredentialManagement(k.ctap, PP, S["token"])
+    c = next(c for c in cm.enumerate_creds(h(RP)) if c[7]["id"] == cid)
+    assert c[8][3] == -8 and same_key(cose_pub(c[8]), pub)
+    try:
+        Ctap1(k.dev).authenticate(rand(), h(RP), cid, check_only=True)
+        raise AssertionError("U2F accepted an EdDSA credential")
+    except ApduError as e:
+        assert e.code == 0x6A80, hex(e.code)
+
+
 def t_reset_window(k, S):
     k.env.close_reset_window()
     ev = threading.Event()
@@ -680,7 +747,8 @@ def t_reset_final(k, S):
     assert k.info().options.get("clientPin") is False
     assert k.retries() == 8
     expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand())
-    for cid in [S["cid"], S.get("cid3", rand(64))] + \
+    for cid in [S["cid"], S.get("cid3", rand(64)),
+                S.get("cid_ed", rand(64))] + \
             [c for c, _ in S["users"].values()]:
         expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand(),
                      allow_list=[cred(cid)])
@@ -703,6 +771,7 @@ STEPS = [
     ("power cycle: counter, PIN, passkeys, secret kept", t_persistence),
     ("passkeys: list with PIN, delete one (revoked)", t_credman),
     ("credProtect 3: only with PIN, never U2F", t_cred_protect),
+    ("EdDSA: passkey, hmac-secret, listed, never U2F", t_eddsa),
     ("reset refused after 10 s", t_reset_window),
     ("reset wipes everything", t_reset_final),
 ]

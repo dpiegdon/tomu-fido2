@@ -7,7 +7,7 @@ LDSCRIPT= tomu-fido2.ld
 CSRC = u2f.c usb-hid.c u2f-hid.c u2f-apdu.c \
 	sha256.c neug.c random.c ec_p256r1.c bn.c jpc_p256r1.c \
 	call-ec_p256r1.c modp256r1.c mod.c hmac.c csn.c platform.c \
-	ctap2.c cbor.c aes.c store.c
+	ctap2.c cbor.c aes.c store.c sha512.c mod25638.c ecc-ed25519.c
 
 # Flash pages (1 KiB, 4 slots each, one page's worth kept free; 2 to 16)
 # for resident credentials.  The default, 9, stores 32 passkeys.

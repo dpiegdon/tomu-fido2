@@ -19,10 +19,10 @@ def make(d, **kw):
     return st, r, p
 
 
-def make_ok(d, flags=UP | AT, ext=None, **kw):
+def make_ok(d, flags=UP | AT, ext=None, alg=-7, **kw):
     st, r, p = make(d, **kw)
     assert st == OK, hex(st)
-    cid, pub, ad = check_mc(r, p[2]["id"], p[1], flags, ext)
+    cid, pub, ad = check_mc(r, p[2]["id"], p[1], flags, ext, alg)
     return cid, pub, ad
 
 
@@ -36,7 +36,7 @@ def upcalls(d):
 def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
-    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8, 10}
     assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE"]
     assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
@@ -45,6 +45,8 @@ def test_get_info(dev):
     assert r[5] == 1024
     assert r[6] == [1]
     assert r[7] == 8 and r[8] == 64
+    assert r[10] == [{"alg": -7, "type": "public-key"},
+                     {"alg": -8, "type": "public-key"}]
     # fido2 parses it in strict (canonical) mode
     info = Ctap2(DirectDevice(dev)).info
     assert info.options["clientPin"] is False
@@ -89,12 +91,21 @@ def test_make_credential_ids_unique(dev):
 def test_make_credential_algs(dev):
     st, _, _ = make(dev, params=[{"type": "public-key", "alg": -257}])
     assert st == UNSUPPORTED_ALGORITHM
-    st, _, _ = make(dev, params=[EDDSA, {"type": "public-key", "alg": -35}])
+    st, _, _ = make(dev, params=[{"type": "public-key", "alg": -36},
+                                 {"type": "public-key", "alg": -35}])
     assert st == UNSUPPORTED_ALGORITHM
-    st, _, _ = make(dev, params=[{"type": "foo", "alg": -7}])
+    st, _, _ = make(dev, params=[{"type": "foo", "alg": -7},
+                                 {"type": "foo", "alg": -8}])
+    assert st == UNSUPPORTED_ALGORITHM
+    st, _, _ = make(dev, params=[])
     assert st == UNSUPPORTED_ALGORITHM
     # ES256 later in the list is found
-    make_ok(dev, params=[EDDSA, {"type": "public-key", "alg": -257}, ES256])
+    make_ok(dev, params=[{"type": "foo", "alg": -8},
+                         {"type": "public-key", "alg": -257}, ES256])
+    # the first supported one, in the platform's order (more in
+    # test_eddsa.py)
+    make_ok(dev, params=[EDDSA, {"type": "public-key", "alg": -257}, ES256],
+            alg=-8)
 
 
 @pytest.mark.parametrize("drop", [1, 2, 3, 4])

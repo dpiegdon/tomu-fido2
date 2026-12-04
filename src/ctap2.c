@@ -5,7 +5,7 @@
  * GetNextAssertion, GetInfo, ClientPIN (PIN protocol 1) and Reset, plus
  * the hmac-secret extension, the CTAP 2.1 credProtect extension and the
  * CTAP 2.1 prototype ("FIDO_2_1_PRE") of authenticatorCredentialManagement.
- * ES256 only, "packed" self attestation.
+ * ES256 and EdDSA (Ed25519), "packed" self attestation.
  *
  * Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
  *
@@ -77,6 +77,7 @@ static const uint8_t ga_keys[] = {
 #define F_LIST          0x40
 #define F_USER          0x80
 #define F_PARAMS        0x100
+#define F_EDDSA         0x200   /* with F_ALG: EdDSA chosen, not ES256 */
 
 static const char option_names[] = "up\0uv\0rk\0";
 
@@ -111,7 +112,7 @@ static const uint8_t aaguid[16] = {
 
 /* authenticatorGetInfo response, split around the clientPin value. */
 static const char info_a[] =
-  "\xa8"
+  "\xa9"
   "\x01\x83\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
   "\x02\x82\x6b" "credProtect" "\x6b" "hmac-secret"
   "\x03\x50"
@@ -124,7 +125,11 @@ static const char info_b[] =
   /* Without these two a client assumes it may send one credential ID per
      request and asks about each of an account's credentials in turn. */
   "\x07\x08"                    /* maxCredentialCountInList: 8 */
-  "\x08\x18\x40";               /* maxCredentialIdLength: CRED_ID_SIZE */
+  "\x08\x18\x40"                /* maxCredentialIdLength: CRED_ID_SIZE */
+  /* algorithms (CTAP 2.1), preferred first: ES256 is the faster here */
+  "\x0a\x82"
+  "\xa2\x63" "alg" "\x26" "\x64" "type" "\x6a" "public-key"
+  "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key";
 
 /* PIN protocol state, regenerated on every power up. */
 static uint8_t ka_priv[KEY_SIZE];       /* key agreement key */
@@ -301,8 +306,9 @@ parse_request (struct req *r, struct cbor *c, int ga)
                   else
                     TRY (cbor_skip (c));
                 }
-              if (alg == -7 && type_ok)
-                r->flags |= F_ALG;
+              /* The first one we support, in the platform's order. */
+              if (type_ok && !(r->flags & F_ALG) && (alg == -7 || alg == -8))
+                r->flags |= F_ALG | (alg == -8 ? F_EDDSA : 0);
             }
           break;
 
@@ -454,7 +460,7 @@ find_in_list (const struct req *r, uint8_t uv, const uint8_t **id,
         {
           level = cid_len == CRED_ID_SIZE
                   ? cred_check (r->rp_id_hash, cid, priv, rk) : -1;
-          if (level > 0 && (level < 3 || uv))
+          if (level > 0 && (CRED_LEVEL (level) < 3 || uv))
             *id = cid;
         }
     }
@@ -631,24 +637,31 @@ set_new_pin (const uint8_t *shared, const uint8_t *new_pin_enc)
   return CTAP2_OK;
 }
 
+#define COSE_ES256      6       /* -7 */
+#define COSE_EDDSA      7       /* -8 */
+#define COSE_ECDH       24      /* -25: ECDH-ES + HKDF-256 */
+
+/* COSE_Key of ALG: P-256 (x, y in XY) or, for EdDSA, Ed25519 (the
+   public key in XY). */
 static void
 put_cose_key (struct cbw *w, const uint8_t *xy, uint8_t alg)
 {
-  cbw_head (w, CBOR_MAP, 5);
-  cbw_head (w, CBOR_UINT, 1);           /* kty: EC2 */
-  cbw_head (w, CBOR_UINT, 2);
+  uint8_t okp = alg == COSE_EDDSA;
+
+  cbw_head (w, CBOR_MAP, 5 - okp);
+  cbw_head (w, CBOR_UINT, 1);           /* kty: EC2, OKP */
+  cbw_head (w, CBOR_UINT, 2 - okp);
   cbw_head (w, CBOR_UINT, 3);           /* alg */
   cbw_head (w, CBOR_NINT, alg);
-  cbw_head (w, CBOR_NINT, 0);           /* crv: P-256 */
-  cbw_head (w, CBOR_UINT, 1);
+  cbw_head (w, CBOR_NINT, 0);           /* crv: P-256, Ed25519 */
+  cbw_head (w, CBOR_UINT, okp ? 6 : 1);
   cbw_head (w, CBOR_NINT, 1);           /* x */
   cbw_str (w, CBOR_BSTR, xy, 32);
+  if (okp)
+    return;
   cbw_head (w, CBOR_NINT, 2);           /* y */
   cbw_str (w, CBOR_BSTR, xy + 32, 32);
 }
-
-#define COSE_ES256      6       /* -7 */
-#define COSE_ECDH       24      /* -25: ECDH-ES + HKDF-256 */
 
 static uint8_t __attribute__ ((noinline))
 client_pin (struct cbor *c, struct cbw *w)
@@ -790,27 +803,40 @@ hash_signed_data (const uint8_t *ad, uint32_t ad_len, const uint8_t *cdh,
   sha256_finish (&ctx, hash);
 }
 
-/* Sign AD || CDH with the credential key and append the signature as a
-   byte string. */
+/*
+ * Sign AD || CDH with the credential key PRIV and append the signature
+ * as a byte string: with ED, Ed25519 (R || S, 64 bytes; PUB is the public
+ * key, or NULL to have it computed); else ECDSA with SHA-256, in DER.
+ */
 static uint8_t
-put_signature (struct cbw *w, const uint8_t *priv, const uint8_t *ad,
-               uint32_t ad_len, const uint8_t *cdh)
+put_signature (struct cbw *w, const uint8_t *priv, uint8_t ed,
+               const uint8_t *pub, const uint8_t *ad, uint32_t ad_len,
+               const uint8_t *cdh)
 {
-  uint8_t hash[HASH_SIZE];
-  uint8_t der[72];
-  int len;
+  uint8_t sig[72];
+  int len = 64;
 
   /* AD is only complete if nothing overflowed so far. */
   if (w->err)
     return CTAP1_ERR_OTHER;
 
-  hash_signed_data (ad, ad_len, cdh, hash);
+  if (ed)
+    /* Ed25519 hashes the message twice: AD (in the response) and CDH
+       (in the request, or kept for getNextAssertion) are read where
+       they are. */
+    ed25519_sign (priv, pub, ad, ad_len, cdh, HASH_SIZE, sig);
+  else
+    {
+      /* The hash is read before the DER signature is written: it can
+         wait at the end of the same buffer (no more stack than before
+         Ed25519). */
+      hash_signed_data (ad, ad_len, cdh, sig + sizeof (sig) - HASH_SIZE);
+      len = sign_der (priv, sig + sizeof (sig) - HASH_SIZE, sig);
+      if (len < 0)
+        return CTAP1_ERR_OTHER;
+    }
 
-  len = sign_der (priv, hash, der);
-  if (len < 0)
-    return CTAP1_ERR_OTHER;
-
-  cbw_str (w, CBOR_BSTR, der, len);
+  cbw_str (w, CBOR_BSTR, sig, len);
   return CTAP2_OK;
 }
 
@@ -924,6 +950,8 @@ store_resident (const struct req *r, const uint8_t *cred_id)
   memcpy (rk.nonce, cred_id + HASH_SIZE, NONCE_SIZE);
   rk.rp_id_len = rp_id_trunc (rk.rp_id, r->rp_id, r->rp_id_len);
   rk.cred_protect = r->prot ? r->prot : 1;
+  if (r->flags & F_EDDSA)
+    rk.alg = RK_ED25519;
   rk.uid_len = r->uid_len;
   /* Names which are not acceptable text are not stored. */
   if (text_ok (r->name, r->name_len))
@@ -948,6 +976,8 @@ make_credential (const struct req *r, struct cbw *w)
   const uint8_t *ad;
   uint32_t ad_len;
   uint8_t uv, err;
+  uint8_t ed = r->flags & F_EDDSA ? CRED_ED25519 : 0;
+  uint8_t alg = ed ? COSE_EDDSA : COSE_ES256;
 
   if ((r->flags & (F_USER | F_PARAMS)) != (F_USER | F_PARAMS))
     return CTAP2_ERR_MISSING_PARAMETER;
@@ -984,11 +1014,15 @@ make_credential (const struct req *r, struct cbw *w)
     return err;
 
   /* The kind is part of the derivation (see store.h): a resident ID is
-     only valid with its slot, a credProtect 3 one only with UV. */
+     only valid with its slot, a credProtect 3 one only with UV, and
+     either only with its algorithm. */
   if (cred_new (r->rp_id_hash,
-                (r->flags & F_RK) ? CRED_RK (r->prot ? r->prot : 1)
-                : r->prot == 3 ? CRED_UV : CRED_PLAIN, cred_id, priv)
-      || ecc_compute_public_p256r1 (priv, pub))
+                ((r->flags & F_RK) ? CRED_RK (r->prot ? r->prot : 1)
+                 : r->prot == 3 ? CRED_UV : CRED_PLAIN) | ed, cred_id, priv))
+    return CTAP1_ERR_OTHER;
+  if (ed)
+    ed25519_public (priv, pub);
+  else if (ecc_compute_public_p256r1 (priv, pub))
     return CTAP1_ERR_OTHER;
 
   cbw_head (w, CBOR_MAP, 3);
@@ -997,7 +1031,8 @@ make_credential (const struct req *r, struct cbw *w)
   cbw_text (w, "packed");
 
   cbw_head (w, CBOR_UINT, 2);           /* authData */
-  ad_len = 37 + 16 + 2 + CRED_ID_SIZE + 77;
+  /* The COSE_Key is 42 bytes for Ed25519, 77 for P-256. */
+  ad_len = 37 + 16 + 2 + CRED_ID_SIZE + (ed ? 42 : 77);
   if (r->flags & F_HMAC || r->prot)
     {
       /* {"credProtect": n, "hmac-secret": true}, either or both */
@@ -1010,7 +1045,7 @@ make_credential (const struct req *r, struct cbw *w)
   cbw_raw (w, aaguid, sizeof (aaguid));
   cbw_raw (w, "\0\x40", 2);             /* credentialIdLength */
   cbw_raw (w, cred_id, CRED_ID_SIZE);
-  put_cose_key (w, pub, COSE_ES256);
+  put_cose_key (w, pub, alg);
   if (uv & AD_ED)
     {
       cbw_head (w, CBOR_MAP, !!(r->flags & F_HMAC) + !!r->prot);
@@ -1029,10 +1064,11 @@ make_credential (const struct req *r, struct cbw *w)
   cbw_head (w, CBOR_UINT, 3);           /* attStmt: self attestation */
   cbw_head (w, CBOR_MAP, 2);
   cbw_text (w, "alg");
-  cbw_head (w, CBOR_NINT, COSE_ES256);
+  cbw_head (w, CBOR_NINT, alg);
   cbw_text (w, "sig");
 
-  err = put_signature (w, priv, ad, ad_len, r->cdh);
+  /* The public key just computed saves Ed25519 a second one. */
+  err = put_signature (w, priv, ed, pub, ad, ad_len, r->cdh);
   if (err || !(r->flags & F_RK))
     return err;
 
@@ -1099,14 +1135,16 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   const uint8_t *nonce = cred_id + HASH_SIZE;
   const uint8_t *ad;
   uint8_t err;
+  int c;
 
   if (rk)
     {
       nonce = rk->nonce;
       rk_derive (rk, priv, tag);
       cred_id = tag;
+      c = rk_ed25519 (rk) ? CRED_ED25519 : 0;
     }
-  else if (cred_check (rp_id_hash, cred_id, priv, NULL) < 0)
+  else if ((c = cred_check (rp_id_hash, cred_id, priv, NULL)) < 0)
     return CTAP2_ERR_NO_CREDENTIALS;
 
   /* The counter bound is durable before a value is signed. */
@@ -1125,7 +1163,8 @@ put_assertion (struct cbw *w, const uint8_t *rp_id_hash,
   cbw_raw (w, ext, ext_len);
 
   cbw_head (w, CBOR_UINT, 3);           /* signature */
-  err = put_signature (w, priv, ad, 37 + ext_len, cdh);
+  err = put_signature (w, priv, c & CRED_ED25519, NULL, ad, 37 + ext_len,
+                       cdh);
   if (err)
     return err;
 
@@ -1511,7 +1550,9 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
     {
       /* Only the public key leaves the token. */
       rk_derive (p, priv, tag);
-      if (ecc_compute_public_p256r1 (priv, pub))
+      if (rk_ed25519 (p))
+        ed25519_public (priv, pub);
+      else if (ecc_compute_public_p256r1 (priv, pub))
         return CTAP1_ERR_OTHER;
       cbw_head (w, CBOR_MAP, 4 + (total != 0));
       cbw_head (w, CBOR_UINT, 6);       /* user */
@@ -1519,7 +1560,7 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
       cbw_head (w, CBOR_UINT, 7);       /* credentialID */
       put_cred_desc (w, tag, p->nonce);
       cbw_head (w, CBOR_UINT, 8);       /* publicKey */
-      put_cose_key (w, pub, COSE_ES256);
+      put_cose_key (w, pub, rk_ed25519 (p) ? COSE_EDDSA : COSE_ES256);
     }
 
   if (total)

@@ -25,10 +25,13 @@ LDFLAGS = $(SAN)
 # Existing crypto, compiled as-is (portable C paths).
 CRYPTO  = sha256.c hmac.c bn.c mod.c modp256r1.c jpc_p256r1.c \
           ec_p256r1.c call-ec_p256r1.c
+# Ed25519: SHA-512 written for tomu-fido2, the rest from Gnuk, modified.
+ED25519 = sha512.c mod25638.c ecc-ed25519.c
 # The CTAP2 modules under test.
 CTAP    = ctap2.c store.c cbor.c aes.c
 
-FW_OBJ  = $(addprefix $(OUT)/fw_,$(CRYPTO:.c=.o) $(CTAP:.c=.o))
+FW_OBJ  = $(addprefix $(OUT)/fw_,$(CRYPTO:.c=.o) $(ED25519:.c=.o) \
+          $(CTAP:.c=.o))
 HOST_OBJ = $(OUT)/hostlib.o
 
 all: $(OUT)/direct hid $(OUT)/fidoshim.so $(OUT)/storecheck

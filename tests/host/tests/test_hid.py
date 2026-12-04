@@ -278,8 +278,8 @@ def test_keepalive_during_slow_operations(sim):
     for the PIN alone (a multiplication of a point other than the
     generator) takes longer than that.  The elliptic curve code reports
     progress every few steps and the transport sends a keepalive each
-    time: 4 per multiplication of the generator (public key, signature),
-    22 per key exchange."""
+    time: 4 per multiplication of the generator (public key, signature;
+    for both curves), 22 per key exchange."""
     dev = sim.device()
     ctap = Ctap2(dev)
 
@@ -303,6 +303,29 @@ def test_keepalive_during_slow_operations(sim):
     k0 = len(sim.keepalives())
     crede_ga(dev, rand())
     assert processing(k0) == 1 + (1 + 4) + (1 + 22 + 4)
+
+    # EdDSA: the same for makeCredential (the public key is passed on to
+    # the signature); an assertion computes the public key again (it is
+    # hashed into the signature and not stored): two multiplications
+    k0 = len(sim.keepalives())
+    att = ctap.make_credential(rand(), CREDE_RP, {"id": b"ed"}, [EDDSA],
+                               extensions={"hmac-secret": True},
+                               options={"rk": True})
+    assert att.att_stmt["alg"] == -8
+    assert processing(k0) == 1 + 4 + 4
+    cid = att.auth_data.credential_data.credential_id
+    k0 = len(sim.keepalives())
+    ctap.get_assertion("crede:", rand(), allow_list=[
+        {"type": "public-key", "id": cid}])
+    assert processing(k0) == 1 + 4 + 4
+    # with hmac-secret: getKeyAgreement, then key exchange and signature
+    k0 = len(sim.keepalives())
+    ka, secret = ClientPin(ctap, PP)._get_shared_secret()
+    enc = PP.encrypt(secret, rand())
+    ctap.get_assertion("crede:", rand(), allow_list=[
+        {"type": "public-key", "id": cid}], extensions={"hmac-secret": {
+            1: ka, 2: enc, 3: PP.authenticate(secret, enc)}})
+    assert processing(k0) == (1 + 4) + (1 + 22 + 4 + 4)
 
     # U2F has no keepalives
     k0 = len(sim.keepalives())
@@ -472,25 +495,28 @@ def client(sim, pin=None):
                            user_interaction=ui), ui
 
 
-def create_opts(uv="discouraged", rk="discouraged", exclude=None, user=b"uid"):
+def create_opts(uv="discouraged", rk="discouraged", exclude=None, user=b"uid",
+                algs=(-8, -7)):
     return PublicKeyCredentialCreationOptions.from_dict({
         "rp": {"id": RP, "name": "Example"},
         "user": {"id": user, "name": "alice", "displayName": "Alice"},
         "challenge": rand(),
-        "pubKeyCredParams": [{"type": "public-key", "alg": -8},
-                             {"type": "public-key", "alg": -7}],
+        "pubKeyCredParams": [{"type": "public-key", "alg": a} for a in algs],
         "authenticatorSelection": {"userVerification": uv,
                                    "residentKey": rk},
         "excludeCredentials": exclude or [],
     })
 
 
-def verify_client_reg(res):
+def verify_client_reg(res, alg=-8):
+    """The credential's algorithm is ALG: the first one of create_opts ()
+    that the key supports."""
     att = res.attestation_object
     cd = res.client_data
     assert att.fmt == "packed"
+    assert att.att_stmt["alg"] == alg
     adb = bytes(att.auth_data)
-    pub = cose_pub(dict(att.auth_data.credential_data.public_key))
+    pub = cose_pub(dict(att.auth_data.credential_data.public_key), alg)
     verify_sig(pub, adb + cd.hash, att.att_stmt["sig"])
     from fido2.attestation import PackedAttestation
     PackedAttestation().verify(att.att_stmt, att.auth_data, cd.hash)
@@ -503,10 +529,11 @@ def verify_client_assertion(r, pub):
     return r.authenticator_data
 
 
-def test_fido2_client_no_pin(sim):
+@pytest.mark.parametrize("algs", [(-8, -7), (-7, -8)])
+def test_fido2_client_no_pin(sim, algs):
     c, _ = client(sim)
-    res = c.make_credential(create_opts())
-    ad, pub = verify_client_reg(res)
+    res = c.make_credential(create_opts(algs=algs))
+    ad, pub = verify_client_reg(res, algs[0])
     assert ad.flags == UP | AT
     cid = ad.credential_data.credential_id
     sel = c.get_assertion(PublicKeyCredentialRequestOptions.from_dict({
@@ -517,8 +544,9 @@ def test_fido2_client_no_pin(sim):
     ad2 = verify_client_assertion(r, pub)
     assert ad2.flags == UP and ad2.counter > 0
     # Discoverable
-    res = c.make_credential(create_opts(rk="required", user=b"disc"))
-    ad, pub = verify_client_reg(res)
+    res = c.make_credential(create_opts(rk="required", user=b"disc",
+                                        algs=algs))
+    ad, pub = verify_client_reg(res, algs[0])
     sel = c.get_assertion({"challenge": rand(), "rpId": RP})
     r = sel.get_response(0)
     verify_client_assertion(r, pub)
@@ -640,6 +668,35 @@ def test_u2f_bad_apdus(sim):
             assert d == sw, (apdu.hex(), d.hex())
         else:
             assert d[-2:] != b"\x90\x00"
+
+
+def test_u2f_refuses_eddsa_credentials(sim):
+    """U2F is P-256 only: an EdDSA credential ID is answered like an
+    unknown key handle, also by a check-only request; an ES256 one made
+    the same way works."""
+    dev = sim.device()
+    u, ctap = Ctap1(dev), Ctap2(dev)
+    app = h(RP)
+    ids = {}
+    for alg, params in ((-8, [EDDSA]), (-7, [ES256])):
+        att = ctap.make_credential(rand(), {"id": RP}, {"id": b"u%d" % -alg},
+                                   params)
+        assert att.att_stmt["alg"] == alg
+        ids[alg] = att.auth_data.credential_data.credential_id
+    for kh in (ids[-8], rand(64)):
+        for check_only in (True, False):
+            with pytest.raises(ApduError) as e:
+                u.authenticate(rand(), app, kh, check_only=check_only)
+            assert e.value.code == 0x6A80, hex(e.value.code)
+    # the ES256 one is known (check-only: "conditions not satisfied")
+    with pytest.raises(ApduError) as e:
+        u.authenticate(rand(), app, ids[-7], check_only=True)
+    assert e.value.code == 0x6985
+    poll(u.authenticate, rand(), app, ids[-7])
+    # and the EdDSA one still works over CTAP2
+    a = ctap.get_assertion(RP, rand(), allow_list=[
+        {"type": "public-key", "id": ids[-8]}])
+    assert len(a.signature) == 64
 
 
 def test_u2f_key_handle_in_ctap2_and_back(sim):

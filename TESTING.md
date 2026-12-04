@@ -2,7 +2,7 @@
 
 Everything in this repository is tested on the PC against an emulated
 flash (`tests/host/`).  This is the procedure for a real key.  It takes
-about fifteen minutes, most of it `hwtest.py` (five minutes, 16 touches,
+about fifteen minutes, most of it `hwtest.py` (five minutes, 18 touches,
 3 replugs).
 
 **The key you test with is wiped several times.**  Use one that holds
@@ -98,7 +98,10 @@ erases this firmware and its storage.
    each time after a pause of half a second so that a finger still on
    the pads from the step before does not count.  Touch only when asked,
    and only once.  **Check:**
-   * the summary ends with `18 of 18 steps passed on the real key`;
+   * the summary ends with `19 of 19 steps passed on the real key`;
+   * the step "EdDSA: ..." prints how long its requests took, the
+     touch included; the assertion without a touch is expected to take
+     about one second (an estimate, see DESIGN.md, "Timing");
    * the LED colours named in the prompts are the ones you see: green
      for FIDO2 requests, red for the two U2F steps, red and green
      together for the two resets and for setting the PIN;
@@ -123,7 +126,8 @@ The key is empty and has no PIN after `hwtest.py`.
 * `fido2-token -L`, then `fido2-token -I <device>`: versions `U2F_V2`,
   `FIDO_2_0`, `FIDO_2_1_PRE`; extensions `credProtect`, `hmac-secret`;
   options `rk`,
-  `up`, `noclientPin`, `credentialMgmtPreview`; 8 PIN retries.
+  `up`, `noclientPin`, `credentialMgmtPreview`; algorithms `es256`,
+  `eddsa`; 8 PIN retries.
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):
   `fido2-token -L -r <device>` lists the relying parties,
@@ -156,6 +160,9 @@ The key is empty and has no PIN after `hwtest.py`.
   * `fido2-token -L -k ssh: <device>` lists both (`uvopt+id`, `uvreq`);
     delete `vr` with `fido2-token -D -i <its credential id> <device>`;
     signing with `/tmp/tomu_vr` then fails.
+  * Ed25519: `ssh-keygen -t ed25519-sk -O resident -O user=ed -f
+    /tmp/tomu_ed` (asks for the PIN), and signing with it as above;
+    `fido2-token -L -k ssh: <device>` shows it as `eddsa`.
 * Browser: register and sign in at <https://webauthn.io>; once without a
   PIN, once after `fido2-token -S <device>` with user verification
   "required".

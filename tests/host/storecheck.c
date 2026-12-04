@@ -117,9 +117,9 @@ fail (const char *fmt, ...)
           unsigned i;
           for (i = 0; i < NSLOT; i++)
             printf ("  slot %2u: marker %08x nonce %02x%02x "
-                    "level %d%s\n", i, SLOT (i)->marker, SLOT (i)->nonce[0],
-                    SLOT (i)->nonce[1],
-                    SLOT (i)->cred_protect,
+                    "level %d alg %d%s\n", i, SLOT (i)->marker,
+                    SLOT (i)->nonce[0], SLOT (i)->nonce[1],
+                    SLOT (i)->cred_protect, SLOT (i)->alg,
                     rk_find (i ? SLOT (i) - 1 : NULL, NULL) == SLOT (i)
                     ? " valid" : "");
         }
@@ -173,6 +173,7 @@ make_rk (struct op *o, int rp, int user)
   for (i = 0; i < r->rp_id_len; i++)
     r->rp_id[i] = 'a' + rnd (26);
   r->cred_protect = 1 + rnd (3);
+  r->alg = rnd (2);             /* RK_ES256 or RK_ED25519 */
   o->rp = rp;
   o->user = user;
   memcpy (o->nonce, r->nonce, 32);

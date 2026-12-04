@@ -31,16 +31,20 @@ in the files are authoritative.
 | `chopstx/mcu/efm32.h` | Silicon Labs register definitions, modified | Silicon Laboratories, Inc.; Sergei Glushchenko | zlib-style permissive notice (Silicon Labs) for the original, GPL-3.0-or-later with the additional permission for the modifications |
 | `src/u2f.c`, `src/u2f-hid.c`, `src/u2f-apdu.c`, `src/usb-hid.c`, `src/csn.c`, `src/hmac.c`, `src/platform.c` and their headers, `src/tomu-fido2.ld`, `src/Makefile`, `tools/cert/`, `tools/inject_key.py` | U2F firmware for Tomu (im-tomu/chopstx, branch `efm32`), modified here | Sergei Glushchenko; Sean Cross (`platform.c`); David Piegdon for the changes, which are marked in each file | GPL-3.0-or-later with the additional permission |
 | `src/bn.[ch]`, `src/mod.[ch]`, `src/modp256r1.[ch]`, `src/jpc.c`, `src/jpc_p256r1.c`, `src/jpc-ac_p256r1.h`, `src/ecc.c`, `src/ec_p256r1.[ch]`, `src/call-ec.c`, `src/call-ec_p256r1.c`, `src/affine.h`, `src/field-group-select.h`, `src/neug.[ch]`, `src/random.[ch]` | [Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) and NeuG, some modified here | Free Software Initiative of Japan / NIIBE Yutaka | GPL-3.0-or-later, **without** the additional permission |
+| `src/ecc-ed25519.c`, `src/mod25638.[ch]` | [Gnuk](https://git.gniibe.org/cgit/gnuk/gnuk.git) 2.2 (commit `438d89d`), modified here (see the notice in `ecc-ed25519.c` and `mod25638.c`; `mod25638.h` has none) | Free Software Initiative of Japan / NIIBE Yutaka; David Piegdon for the changes | GPL-3.0-or-later, **without** the additional permission |
 | `src/sha256.[ch]` | Brian Gladman's SHA-2, as adapted in Gnuk, compression function rewritten here | Dr Brian Gladman | His BSD-style terms, or alternatively the GPL; used here under the GPL.  The notice in the file must be kept. |
 | `src/bn-thumb1.h` | U2F firmware for Tomu | Sergei Glushchenko (as part of that firmware) | No notice of its own.  Its comment says parts are generated from or copied from TomsFastMath (public domain) and that the multiply-accumulate macro follows a published paper.  Distributed here under the license of the firmware it came with, GPL-3.0-or-later. |
 | `src/toboot.h` | [Toboot](https://github.com/im-tomu/toboot) `toboot-api.h` | Sean Cross | No notice in this copy.  Upstream now distributes the file under Apache-2.0 (Toboot as a whole under GPL-3.0), which is compatible with GPL-3.0-or-later. |
-| `src/ctap2.[ch]`, `src/store.[ch]`, `src/cbor.[ch]`, `src/aes.[ch]`, `version.mk`, `src/version.h`, `tests/` | Written for tomu-fido2 | David Piegdon | GPL-3.0-or-later |
+| `src/ctap2.[ch]`, `src/store.[ch]`, `src/cbor.[ch]`, `src/aes.[ch]`, `src/sha512.[ch]`, `version.mk`, `src/version.h`, `tests/` | Written for tomu-fido2 | David Piegdon | GPL-3.0-or-later |
 
 Files that carry no notice (most headers, build files) are covered by the
 license of the project they came from, as listed above.
 
 `src/aes.c` is an original implementation of AES (FIPS 197); the S-box is
-part of the standard.
+part of the standard.  `src/sha512.c` is an original implementation of
+SHA-512 (FIPS 180-4); its constants are part of the standard.  The table
+of points in `src/ecc-ed25519.c` was computed for tomu-fido2 (it is
+defined in a comment there); the other constants are Gnuk's.
 
 ## Consequences for distribution
 
