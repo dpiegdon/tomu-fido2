@@ -36,8 +36,8 @@ tomu-fido2 is a fork of the U2F firmware from
 
 Credentials are ES256 (ECDSA P-256) or EdDSA (Ed25519), whichever of the
 two the website or program lists first; U2F uses ES256 only.  EdDSA
-needs about a second of computing per login on this CPU, ES256 a little
-over half a second (estimates, see [DESIGN.md](DESIGN.md)).  There is no
+needs 0.85 s of computing per login on this CPU, ES256 a little
+over half a second (see [DESIGN.md](DESIGN.md)).  There is no
 built-in user verification other than the PIN.
 
 ## Why: the threat model

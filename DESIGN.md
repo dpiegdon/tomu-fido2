@@ -485,15 +485,14 @@ after flashing.
   the message schedule kept in the 128-byte block buffer).
 * Timing.  Measured on the key for P-256: a multiplication of the
   generator (public key, ECDSA signature) about 0.57 s, the key exchange
-  more than 2 s.  Ed25519 has not been timed on the key; from operation
-  counts (a multiplication: 834 field multiplications, 320 squarings and
-  about 4600 additions or subtractions including the inversion, against
-  639, 317 and about 30 000 for P-256, whose reduction is mostly
-  additions) one Ed25519 multiplication is estimated at 0.35 to 0.7 s,
-  most likely about 0.4 s, and the reductions and SHA-512 of a
-  signature at a few tens of ms.  So an EdDSA makeCredential takes
-  no longer than an ES256 one (two multiplications each), an EdDSA
-  assertion about 0.8 to 1.4 s against 0.6 s for ES256.  Each
+  more than 2 s.  For Ed25519: a getAssertion by credential ID
+  without touch, which is two multiplications (834 field
+  multiplications, 320 squarings and about 4600 additions or
+  subtractions each, including the inversion), the reductions and
+  SHA-512, 0.85 s as seen by the host; so about 0.4 s for a
+  multiplication.  An EdDSA makeCredential takes no longer than an
+  ES256 one (two multiplications each), an EdDSA assertion 0.85 s
+  against about 0.6 s for ES256.  Each
   multiplication sends 4 keepalives, about every 100 ms.
 * RAM: the first 8 bytes belong to the bootloader's boot token
   (`struct toboot_runtime`); the linker script starts the firmware's RAM

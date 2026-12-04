@@ -101,7 +101,7 @@ erases this firmware and its storage.
    * the summary ends with `20 of 20 steps passed on the real key`;
    * the step "EdDSA: ..." prints how long its requests took, the
      touch included; the assertion without a touch is expected to take
-     about one second (an estimate, see DESIGN.md, "Timing");
+     about 0.85 s (see DESIGN.md, "Timing");
    * the LED colours named in the prompts are the ones you see: green
      for FIDO2 requests, red for the two U2F steps, red and green
      together for the two resets and for setting the PIN;

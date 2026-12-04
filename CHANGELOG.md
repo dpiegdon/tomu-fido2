@@ -10,8 +10,8 @@
   lists the algorithms (ES256 first).  U2F stays ES256 only and refuses
   EdDSA credential IDs.  Credentials and passkeys made by earlier
   versions are ES256 credentials as before, with the same keys.  An
-  EdDSA login takes longer than an ES256 one (about a second instead of
-  half a second, estimated): the public key, which Ed25519 signs over,
+  EdDSA login takes longer than an ES256 one (0.85 s instead of about
+  0.6 s): the public key, which Ed25519 signs over,
   is not stored and is computed again each time.  Free flash for code
   goes down from about 7.3 KiB to about 2.8 KiB.
 - PIN tokens as in CTAP 2.1: getInfo announces `pinUvAuthToken`, and
