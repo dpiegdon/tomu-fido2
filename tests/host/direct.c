@@ -462,10 +462,12 @@ main (int argc, char **argv)
             reply (0, NULL, 0);
           }
           break;
-        case 'T':               /* set ctap_next_ttl (the main thread's
-                                   countdown) */
-          ctap_next_ttl = data[0];
-          reply (0, NULL, 0);
+        case 'T':               /* ctap_next_ttl (1; the main thread's
+                                   countdown): set it if given, answer
+                                   what it is */
+          if (len == 1)
+            ctap_next_ttl = data[0];
+          reply (0, &ctap_next_ttl, 1);
           break;
         case 'A':
           ctap_reset_allowed = data[0];

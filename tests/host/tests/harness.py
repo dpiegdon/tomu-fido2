@@ -155,10 +155,10 @@ class Direct:
     def powerfail(self, after, mode=0):
         self._op(b"P", struct.pack("<qB", after, mode))
 
-    def next_ttl(self, v):
-        """Set what is left of an enumeration's lifetime (half seconds);
-        0 = what the main thread does after 30 s."""
-        self._op(b"T", bytes([v]))
+    def next_ttl(self, v=None):
+        """What is left of an enumeration's lifetime (half seconds); with
+        V, set it first.  0 = what the main thread does after 30 s."""
+        return self._op(b"T", b"" if v is None else bytes([v]))[0]
 
     def token_ttl(self, v=None):
         """What is left of the PIN token's life (half seconds, counted down
