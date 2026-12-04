@@ -540,6 +540,34 @@ def test_ga_options(dev, proto):
     check_ga(r, "example.com", cdh, pub, UP | UV)
 
 
+def test_any_touch_uses_the_token_up(dev, proto):
+    """6.1.2 step 14 and 6.2.2 step 9: after the touch, the permissions of
+    the pinUvAuthToken in use are cleared, whether the request used it or
+    not.  A request without touch, an excluded credential and a touch that
+    does not come leave it."""
+    with_pin(dev)
+    cid, _ = make_rk(dev, tok=Pin(dev, PIN))
+    tok = Pin(dev, PIN, P_MC | P_CM)()
+
+    def usable():
+        return cmx(dev, CM2, CM_CRED_BEGIN, {1: h("example.com")},
+                   tok)[0] == OK
+    assert usable()
+    assert dev.cbor(GA, ga_params(allow=[cid], up=False))[0] == OK
+    assert usable()
+    dev.touch(TIMEOUT)
+    assert dev.cbor(GA, ga_params(allow=[cid]))[0] == OPERATION_DENIED
+    dev.touch(TOUCH)
+    assert usable()
+    cdh = rand()
+    assert mc(dev, cdh=cdh, exclude=[cid], pin_auth=pin_auth(tok, cdh)) == \
+        CREDENTIAL_EXCLUDED
+    assert usable()
+    assert dev.cbor(GA, ga_params(allow=[cid]))[0] == OK
+    assert not usable()
+    assert retries(dev) == 8
+
+
 def test_gna_timer_restarts(dev):
     """6.3: getNextAssertion fails once more than 30 s passed "since the
     last call to authenticatorGetAssertion/authenticatorGetNextAssertion",

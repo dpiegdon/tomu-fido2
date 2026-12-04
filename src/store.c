@@ -390,6 +390,36 @@ rk_erase (const struct rk *pg)
 }
 
 /*
+ * Copy the valid credentials of the page PG into the free page TO, RK
+ * instead of OLD (NULL: all as they are), and read them back; then
+ * erase PG.  Returns 0 if all of that took.
+ */
+static int
+rk_move (const struct rk *pg, const struct rk *to, const struct rk *old,
+         const struct rk *rk)
+{
+  const struct rk *p;
+
+  for (p = pg; p < pg + RK_PER_PAGE; p++)
+    /* Worn out: keep the original. */
+    if (rk_ok (p) && rk_write (to++, p == old ? rk : p))
+      return -1;
+  return rk_erase (pg);
+}
+
+/* The last free page in address order, NULL if there is none. */
+static const struct rk *
+rk_spare (void)
+{
+  const struct rk *p, *spare = NULL;
+
+  for (p = RK_FIRST; p < RK_LAST; p += RK_PER_PAGE)
+    if (is_erased ((uintptr_t)p, FLASH_PAGE_SIZE))
+      spare = p;
+  return spare;
+}
+
+/*
  * Reclaim dead slots (deleted, torn by a power loss, or damaged).  A
  * page can only be erased as a whole, so the valid credentials of a page
  * with dead slots are first copied into a free page (never into a page
@@ -406,7 +436,7 @@ rk_erase (const struct rk *pg)
 int
 rk_gc (void)
 {
-  const struct rk *pg, *p, *spare, *to;
+  const struct rk *pg, *p, *spare;
   unsigned dead, valid, dups, rounds;
   int again;
 
@@ -445,15 +475,7 @@ rk_gc (void)
             dead += !rk_ok (p) && !rk_is_free (p);
           if (!dead)
             continue;
-          to = spare;
-          for (p = pg; p < pg + RK_PER_PAGE; p++)
-            if (rk_ok (p))
-              {
-                /* Worn out: keep the original. */
-                if (rk_write (to++, p))
-                  return -1;
-              }
-          if (rk_erase (pg))
+          if (rk_move (pg, spare, NULL, NULL))
             return -1;
           again = 1;
         }
@@ -477,7 +499,7 @@ rk_gc (void)
 int
 rk_store (struct rk *rk)
 {
-  const struct rk *slot, *p = NULL, *spare = NULL;
+  const struct rk *slot, *p = NULL;
   unsigned n = 0;
 
   /* A collection that worn flash stopped may have left the free page
@@ -498,10 +520,7 @@ rk_store (struct rk *rk)
   if (n >= rk_capacity ())
     return -1;
 
-  for (p = RK_FIRST; p < RK_LAST; p += RK_PER_PAGE)
-    if (is_erased ((uintptr_t)p, FLASH_PAGE_SIZE))
-      spare = p;
-  slot = rk_alloc (spare);
+  slot = rk_alloc (rk_spare ());
   if (slot == NULL)
     /* A single page; or flash left in a state this does not foresee. */
     slot = rk_alloc (NULL);
@@ -527,6 +546,30 @@ rk_store (struct rk *rk)
       }
 
   return 0;
+}
+
+/*
+ * Replace the credential in slot OLD by RK, the same credential (RP, ID,
+ * stamp) with other names, after a collection that succeeded.  This is
+ * what a collection does with a page, but with RK instead of OLD: the
+ * valid credentials of OLD's page are copied into the free page and read
+ * back, then the page is erased.  So a power loss leaves the old or the
+ * new record, never both after the next start-up (a page of copies is
+ * erased then, a copy of OLD and RK counting as copies of each other),
+ * nor neither; worn flash leaves the old one; and it needs no room of its
+ * own, so it works with a full store.  The erase overwrites the old
+ * names.  Returns 0, -1 if there is no free page, -2 if a record did not
+ * read back or the page did not erase.
+ */
+int
+rk_update (const struct rk *old, const struct rk *rk)
+{
+  const struct rk *spare = rk_spare ();
+
+  if (!spare)
+    return -1;
+  return rk_move (RK_FIRST + (old - RK_FIRST) / RK_PER_PAGE * RK_PER_PAGE,
+                  spare, old, rk) ? -2 : 0;
 }
 
 /* ------------------------------------------------------------------ */

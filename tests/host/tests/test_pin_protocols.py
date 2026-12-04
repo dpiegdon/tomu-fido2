@@ -286,19 +286,19 @@ def test_hmac_secret_protocol_2_without_key_4(dev, n):
     # protocol 1 without the key, as ever
     st, enc, out = _hmac_get(dev, cid, salts, 1, key4=False)
     assert st == OK and len(enc) == 32 * n and out == want
-    # the lengths still have to be those of one protocol
+    # the saltAuth of the other protocol does not verify
     PP.use(2)
     ext, _ = hmac_ext(dev, salts)
     ext["hmac-secret"].pop(4, None)
     ext["hmac-secret"][3] = ext["hmac-secret"][3][:16]
     assert dev.cbor(GA, ga_params(allow=[cid], ext=ext))[0] == \
-        MISSING_PARAMETER
+        PIN_AUTH_INVALID
     PP.use(1)
     ext, _ = hmac_ext(dev, salts)
     ext["hmac-secret"].pop(4, None)
     ext["hmac-secret"][3] = ext["hmac-secret"][3] + bytes(16)
     assert dev.cbor(GA, ga_params(allow=[cid], ext=ext))[0] == \
-        MISSING_PARAMETER
+        PIN_AUTH_INVALID
 
 
 def test_hmac_secret_random_iv(dev):
@@ -336,36 +336,44 @@ def test_hmac_secret_unknown_protocol(dev, hs):
 
 def test_hmac_secret_lengths(dev, proto):
     """saltAuth of the other protocol's length, saltEnc without IV or with
-    a salt that is not 32 or 64 bytes: refused before the touch, as for
-    protocol 1 (CTAP2_ERR_MISSING_PARAMETER)."""
+    a salt that is not 32 or 64 bytes: looked at once the shared secret is
+    known (after the touch), as CTAP 2.1, 12.5 has it: a saltAuth that
+    does not verify is CTAP2_ERR_PIN_AUTH_INVALID, salts that do not
+    decrypt to 32 or 64 bytes CTAP1_ERR_INVALID_PARAMETER.  A member that
+    is missing is CTAP2_ERR_MISSING_PARAMETER, before the touch."""
     cid = _hmac_cred(dev)
     ka, s = shared(dev)
     iv = PP.IV_LEN
 
-    def ga(enc, auth):
+    def ga(enc, auth, drop=None):
         inner = {1: ka, 2: enc, 3: auth}
         if proto == 2:
             inner[4] = 2
+        inner.pop(drop, None)
         before = dev.state()["upcalls"]
         st = dev.cbor(GA, ga_params(allow=[cid],
                                     ext={"hmac-secret": inner}))[0]
-        if st == MISSING_PARAMETER:
-            assert dev.state()["upcalls"] == before, "touch asked for"
+        assert dev.state()["upcalls"] == before + (st != MISSING_PARAMETER)
         return st
 
     good = PP.encrypt(s, rand())
     assert ga(good, PP.authenticate(s, good)) == OK
+    for drop in (1, 2, 3):
+        assert ga(good, PP.authenticate(s, good), drop) == MISSING_PARAMETER
     # the other protocol's length: 32 bytes for 1, 16 for 2
     assert ga(good, (PP.authenticate(s, good) * 2)[:48 - PP.MAC_LEN]) == \
-        MISSING_PARAMETER
+        PIN_AUTH_INVALID
     for n in (0, 16, 48, 96):
         enc = PP.encrypt(s, rand(n)) if n else good[:iv]
         assert ga(enc, hmac.new(s[:32], enc, hashlib.sha256).digest()
-                  [:PP.MAC_LEN]) == MISSING_PARAMETER, n
+                  [:PP.MAC_LEN]) == INVALID_PARAMETER, n
+    for n in (1, 15, 31):
+        enc = good[:iv + n]
+        assert ga(enc, PP.authenticate(s, enc)) == INVALID_PARAMETER, n
     if proto == 2:
         # the salts without their IV
         enc = good[16:]
-        assert ga(enc, PP.authenticate(s, enc)) == MISSING_PARAMETER
+        assert ga(enc, PP.authenticate(s, enc)) == INVALID_PARAMETER
     # a wrong saltAuth of the right length (checked after the touch)
     bad = bytearray(PP.authenticate(s, good))
     bad[-1] ^= 1
@@ -405,46 +413,84 @@ def test_client_pin_unknown_protocol(dev, v):
                        (5, {3: ka, 6: phe}), (9, {3: ka, 6: phe, 9: P_GA})):
         assert dev.cbor(CPIN, {1: v, 2: sub, **extra})[0] == \
             INVALID_PARAMETER, sub
-    assert dev.cbor(CPIN, {2: 1})[0] == MISSING_PARAMETER
+    # getPINRetries needs no protocol (CTAP 2.1, 6.5.5.2)
+    assert dev.cbor(CPIN, {2: 1})[0] == OK
     assert retries(dev) == 8
 
 
 def test_client_pin_lengths(dev, proto):
-    """Each encrypted field and pinUvAuthParam with another length than
-    the protocol's: CTAP2_ERR_MISSING_PARAMETER before the key agreement,
-    no attempt counted (as protocol 1 has always done it)."""
+    """Fields of another length than the protocol's, looked at where CTAP
+    2.1 (6.5.5.6, 6.5.5.7.1 and .2) has it, after the key agreement: a
+    pinUvAuthParam of another length, or one over other fields, does not
+    verify (CTAP2_ERR_PIN_AUTH_INVALID, no attempt counted); a newPinEnc
+    that does not decrypt is CTAP2_ERR_PIN_AUTH_INVALID, one that does not
+    decrypt to 64 bytes CTAP1_ERR_INVALID_PARAMETER (after the current PIN
+    is verified); a pinHashEnc that does not decrypt to the 16 bytes of a
+    PIN hash is a wrong PIN: an attempt is counted."""
     assert set_pin(dev, PIN) == OK
-    ka, s = shared(dev)
     iv, mac = PP.IV_LEN, PP.MAC_LEN
-    enc = PP.encrypt(s, pad_pin("5678"))
-    phe = pin_hash_enc(s, PIN)
-    assert len(enc) == iv + 64 and len(phe) == iv + 16
-    auth = PP.authenticate(s, enc + phe)
-    assert len(auth) == mac
     other = 16 if mac == 32 else 32
-    cases = [
-        {4: auth[:mac - 1]}, {4: auth + b"\0"}, {4: (auth * 2)[:other]},
-        {5: enc[:-16]}, {5: enc + rand(16)}, {5: enc[:-1]},
-        {6: phe[:-16] if iv else phe + rand(16)}, {6: phe + rand(16)},
-        {6: phe[:-1]},
-    ]
+
+    def change(new=lambda e: e, phe=lambda h_: h_, auth=None, mac_all=False):
+        """changePIN with the fields made from the right ones by NEW and
+        PHE; the MAC over the fields as made if MAC_ALL, else over the
+        right ones, changed by AUTH."""
+        ka, s = shared(dev)
+        enc0 = PP.encrypt(s, pad_pin("5678"))
+        phe0 = pin_hash_enc(s, PIN)
+        assert len(enc0) == iv + 64 and len(phe0) == iv + 16
+        enc, h_ = new(enc0), phe(phe0)
+        a = PP.authenticate(s, enc + h_ if mac_all else enc0 + phe0)
+        assert len(a) == mac
+        if auth:
+            a = auth(a)
+        return dev.cbor(CPIN, {1: PP.VERSION, 2: 4, 3: ka, 4: a, 5: enc,
+                               6: h_})[0]
+
+    def token(sub, phe):
+        ka, s = shared(dev)
+        p = {1: PP.VERSION, 2: sub, 3: ka, 6: phe(pin_hash_enc(s, PIN))}
+        if sub == 9:
+            p[9] = P_GA
+        return dev.cbor(CPIN, p)[0]
+
+    news = [lambda e: e[:-16], lambda e: e + rand(16), lambda e: e[:-1]]
+    phes = [lambda h_: h_[:-16] if iv else h_ + rand(16),
+            lambda h_: h_ + rand(16), lambda h_: h_[:-1]]
     if iv:
-        cases += [{5: enc[16:]}, {6: phe[16:]}]
-    for c in cases:
-        p = {1: PP.VERSION, 2: 4, 3: ka, 4: auth, 5: enc, 6: phe, **c}
-        assert dev.cbor(CPIN, p)[0] == MISSING_PARAMETER, c
-        p = {1: PP.VERSION, 2: 5, 3: ka, 6: phe, **c}
-        p.pop(4, None)
-        p.pop(5, None)
-        if 6 in c:
-            assert dev.cbor(CPIN, p)[0] == MISSING_PARAMETER, c
-            p[2], p[9] = 9, P_GA
-            assert dev.cbor(CPIN, p)[0] == MISSING_PARAMETER, c
+        news.append(lambda e: e[16:])
+        phes.append(lambda h_: h_[16:])
+    # pinUvAuthParam of another length, or over other fields
+    for auth in (lambda a: a[:-1], lambda a: a + b"\0",
+                 lambda a: (a * 2)[:other]):
+        assert change(auth=auth) == PIN_AUTH_INVALID
+    for f in news:
+        assert change(new=f) == PIN_AUTH_INVALID
+    for f in phes:
+        assert change(phe=f) == PIN_AUTH_INVALID
     assert retries(dev) == 8
-    # A protocol 1 request sent as protocol 2 and the other way round:
-    # wrong lengths too
-    p = {1: 3 - PP.VERSION, 2: 5, 3: ka, 6: phe}
-    assert dev.cbor(CPIN, p)[0] == MISSING_PARAMETER
+    # newPinEnc, the MAC over it as sent: after the current PIN
+    for f in news:
+        n = len(f(bytes(iv + 64))) - iv
+        assert change(new=f, mac_all=True) == \
+            (INVALID_PARAMETER if n >= 0 and n % 16 == 0 else
+             PIN_AUTH_INVALID), n
+        assert retries(dev) == 8
+    # pinHashEnc: a wrong PIN, whichever subcommand
+    left = 8
+    for i, f in enumerate(phes + phes[:3 - len(phes) % 3]):
+        st = (change(phe=f, mac_all=True) if i % 3 == 0 else
+              token(5 if i % 3 == 1 else 9, f))
+        assert st == PIN_INVALID, i
+        left -= 1
+        assert retries(dev) == left
+        dev.reboot()                    # no PIN_AUTH_BLOCKED from that
+    # a protocol 1 request sent as protocol 2 and the other way round
+    ka, s = shared(dev)
+    p = {1: 3 - PP.VERSION, 2: 5, 3: ka, 6: pin_hash_enc(s, PIN)}
+    assert dev.cbor(CPIN, p)[0] == PIN_INVALID
+    assert retries(dev) == left - 1
+    assert get_token(dev, PIN)[0] == OK
     assert retries(dev) == 8
     assert change_pin(dev, PIN, "5678") == OK
 
@@ -477,9 +523,9 @@ def test_set_pin_mac_is_32_bytes(dev):
     wrong = hmac.new(s[32:], enc, hashlib.sha256).digest()
     assert dev.cbor(CPIN, {1: 2, 2: 3, 3: ka, 4: wrong, 5: enc})[0] == \
         PIN_AUTH_INVALID
-    # the same request as protocol 1: wrong lengths
+    # the same request as protocol 1: a pinUvAuthParam of another length
     assert dev.cbor(CPIN, {1: 1, 2: 3, 3: ka, 4: auth, 5: enc})[0] == \
-        MISSING_PARAMETER
+        PIN_AUTH_INVALID
     assert dev.cbor(INFO)[1][4]["clientPin"] is False
     assert dev.cbor(CPIN, {1: 2, 2: 3, 3: ka, 4: auth, 5: enc})[0] == OK
 

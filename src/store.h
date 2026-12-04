@@ -124,6 +124,12 @@ int rk_store (struct rk *rk);
    ordered by address, so that this is a strict order of all slots. */
 #define rk_newer(a, b) ((a)->stamp > (b)->stamp \
                         || ((a)->stamp == (b)->stamp && (a) > (b)))
+/* Replace the stored credential OLD by RK, a copy of its record (marker
+   included) with other names: the same credential, in the same place in
+   the order of creation.  Call rk_gc () first, and only if it returned
+   0.  Returns 0, -1 if there is no room, -2 if worn flash did not take
+   it (the old record, the new one, or both, are left). */
+int rk_update (const struct rk *old, const struct rk *rk);
 /* Garbage collection; call before deleting credentials, so that no
    credential is left twice by an interrupted earlier collection.
    Returns 0, or -1 if worn out flash stopped it. */

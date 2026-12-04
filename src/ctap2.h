@@ -39,6 +39,7 @@
 #define CTAP2_ERR_OPERATION_DENIED      0x27
 #define CTAP2_ERR_KEY_STORE_FULL        0x28
 #define CTAP2_ERR_UNSUPPORTED_OPTION    0x2b
+#define CTAP2_ERR_INVALID_OPTION        0x2c
 #define CTAP2_ERR_KEEPALIVE_CANCEL      0x2d
 #define CTAP2_ERR_NO_CREDENTIALS        0x2e
 #define CTAP2_ERR_USER_ACTION_TIMEOUT   0x2f
@@ -76,7 +77,9 @@ uint32_t ctap2_process (const uint8_t *req, uint32_t req_len,
  * ALERT (UP_ALERT) asks for the touch with both LEDs, for the requests
  * which wipe the key or set its first PIN; otherwise (UP_NORMAL) green.
  * The LEDs are back to the normal pattern when it returns.  Returns
- * CTAP2_OK, CTAP2_ERR_KEEPALIVE_CANCEL or CTAP2_ERR_USER_ACTION_TIMEOUT.
+ * CTAP2_OK, CTAP2_ERR_KEEPALIVE_CANCEL or CTAP2_ERR_USER_ACTION_TIMEOUT
+ * (which makeCredential and getAssertion answer as
+ * CTAP2_ERR_OPERATION_DENIED, as CTAP 2.1 has it).
  */
 #define UP_NORMAL       0
 #define UP_ALERT        1

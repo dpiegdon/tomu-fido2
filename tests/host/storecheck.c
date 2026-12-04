@@ -8,8 +8,9 @@
  * (store.c) under power losses and worn flash.
  *
  * Random sequences of stores (new accounts and replacements), deletions
- * (as deleteCredential does them) and resets run against store.c on the
- * emulated flash, and an independent model of what must be stored.
+ * (as deleteCredential does them), updates of the names (as
+ * updateUserInformation does them) and resets run against store.c on
+ * the emulated flash, and an independent model of what must be stored.
  * After every operation, and after every reboot that follows a power
  * loss, the store must hold exactly the model's credentials, byte for
  * byte: nothing lost, nothing altered, nothing deleted or replaced back,
@@ -18,6 +19,10 @@
  * terminate with a bounded number of erases.  The stamp rk_store gives a
  * credential must be one above the highest stored, so that the stamps
  * of the credentials present always follow the order of their making.
+ * An update keeps everything but the names, the stamp included; an
+ * interrupted one leaves the old or the new record (both only until the
+ * boot that follows completes), and a completed one leaves no trace of
+ * the old names in flash.
  *
  * Usage: storecheck PAGES SEEDS LENGTH [CUTS [MODES [SEED0]]]
  *   CUTS 0  random power losses during random operations
@@ -25,8 +30,9 @@
  *        2  every cut point, and every cut point of the reboot and the
  *           operation that follow it
  *   MODES  the hostlib fail modes to use, as digits (default "0123")
- * Environment: USERS, RPS (accounts), PDEL, PRESET, PWORN (percent of
- * operations that delete / reset / run on worn flash), WORNMODE (1-3).
+ * Environment: USERS, RPS (accounts), PDEL, PUPD, PRESET, PWORN (percent
+ * of operations that delete / update / reset / run on worn flash),
+ * WORNMODE (1-3).
  * Exits non-zero on the first failures; prints the seed and the history.
  */
 #include <stdarg.h>
@@ -60,6 +66,12 @@ stamp_of (const uint8_t *rec)
 struct cred
 {
   uint8_t rec[256];             /* the slot, as rk_store writes it */
+  /* Records interrupted updates may have left: REC or one of these may
+     be stored (two of them, until the next boot completes).  An update
+     needs a completed collection, which leaves one; so versions add up
+     only while worn flash keeps stopping collections. */
+  uint8_t alt[4][256];
+  int nalt;
   uint8_t rp, user;
   unsigned long born;           /* when it was stored, in operations */
 };
@@ -150,12 +162,12 @@ on_violation (const char *msg)
 /* ------------------------------------------------------------------ */
 /* Operations                                                          */
 
-enum { OP_STORE, OP_DEL, OP_RESET, OP_BOOT };
+enum { OP_STORE, OP_DEL, OP_RESET, OP_BOOT, OP_UPD };
 
 struct op
 {
   int kind;
-  struct rk rk;
+  struct rk rk;                 /* OP_UPD: the new names */
   uint8_t nonce[32];
   uint8_t rp, user;
   int worn;
@@ -218,6 +230,44 @@ delete_cred (const uint8_t *nonce)
   return r;
 }
 
+/* The record REC with the names of O (OP_UPD), as updateUserInformation
+   stores them: nothing of the old names stays. */
+static void
+with_names (uint8_t *rec, const struct op *o)
+{
+  struct rk t;
+
+  memcpy (&t, rec, sizeof (t));
+  memset (t.name, 0, sizeof (t.name));
+  memset (t.disp, 0, sizeof (t.disp));
+  t.name_len = o->rk.name_len;
+  t.disp_len = o->rk.disp_len;
+  memcpy (t.name, o->rk.name, t.name_len);
+  memcpy (t.disp, o->rk.disp, t.disp_len);
+  memcpy (rec, &t, sizeof (t));
+}
+
+/* What updateUserInformation does in the store (ctap2.c): 0, 1 if there
+   is no such credential, else what rk_update returns (-2 also if the
+   collection before it failed). */
+static int
+update_cred (const struct op *o)
+{
+  const struct rk *p = NULL;
+  struct rk t;
+
+  if (rk_gc ())
+    return -2;
+  while ((p = rk_find (p, NULL)) != NULL)
+    if (memcmp (p->nonce, o->nonce, 32) == 0)
+      {
+        t = *p;
+        with_names ((uint8_t *)&t, o);
+        return rk_update (p, &t);
+      }
+  return 1;
+}
+
 static jmp_buf jb;
 static unsigned long op_writes, op_erases;
 static int defer_boot;          /* after a cut, the caller boots */
@@ -264,6 +314,9 @@ run (struct op *o, long cut, int mode, int *ret)
     case OP_DEL:
       r = delete_cred (o->nonce);
       break;
+    case OP_UPD:
+      r = update_cred (o);
+      break;
     case OP_RESET:
       store_reset ();
       break;
@@ -287,15 +340,33 @@ struct obs
 {
   int n, ndup;
   const struct rk *slot[MAXC];
+  uint64_t both;                /* model entries stored with REC and ALT */
 };
+
+static int model_index (const uint8_t *nonce);
+
+/* Is R a record the model's credential I may be stored as? */
+static int
+is_version (int i, const void *r)
+{
+  int k;
+
+  if (!memcmp (M.c[i].rec, r, 256))
+    return 1;
+  for (k = 0; k < M.c[i].nalt; k++)
+    if (!memcmp (M.c[i].alt[k], r, 256))
+      return 1;
+  return 0;
+}
 
 static void
 observe (struct obs *O)
 {
   const struct rk *p = NULL;
-  int j, dup;
+  int i, j, dup;
 
   O->n = O->ndup = 0;
+  O->both = 0;
   while ((p = rk_find (p, NULL)) != NULL)
     {
       for (dup = j = 0; j < O->n; j++)
@@ -304,7 +375,15 @@ observe (struct obs *O)
           {
             dup = 1;
             if (memcmp (O->slot[j], p, 256))
-              fail ("duplicate with different contents");
+              {
+                /* The old and the new record of an interrupted update
+                   (resolve () checks that duplicates are allowed). */
+                i = model_index (p->nonce);
+                if (i >= 0 && is_version (i, O->slot[j]) && is_version (i, p))
+                  O->both |= 1ull << i;
+                else
+                  fail ("duplicate with different contents");
+              }
           }
       if (dup)
         O->ndup++;
@@ -346,8 +425,15 @@ resolve (struct obs *O, uint64_t opt, int allow_dup, const char *ctx)
       if (i < 0)
         fail ("%s: unknown, deleted or replaced credential back (slot %ld)",
               ctx, (long)(O->slot[j] - SLOT (0)));
-      else if (memcmp (M.c[i].rec, O->slot[j], 256))
+      else if (!is_version (i, O->slot[j]))
         fail ("%s: credential altered", ctx);
+      else if (!(O->both >> i & 1))
+        {
+          /* One record of it left: what an interrupted update left, if
+             it took. */
+          memcpy (M.c[i].rec, O->slot[j], 256);
+          M.c[i].nalt = 0;
+        }
     }
   N = M;
   N.n = 0;
@@ -398,7 +484,7 @@ step (struct op *o, long cut, int mode)
 
   st = run (o, cut, mode, &ret);
   n_ops++;
-  if (!o->worn && (o->kind == OP_STORE || o->kind == OP_DEL))
+  if (!o->worn && o->kind != OP_RESET && o->kind != OP_BOOT)
     {
       if (op_erases > max_erases_op)
         max_erases_op = op_erases;
@@ -420,9 +506,22 @@ step (struct op *o, long cut, int mode)
       fail ("flash rule broken");
       violations = 0;
     }
+  /* An update that did not complete may have left the new record, the
+     old one, or (until the next boot completes) both. */
+  if (o->kind == OP_UPD && (i = model_index (o->nonce)) >= 0
+      && (st != 0 || ret != 0))
+    {
+      /* The names replace all names: the same, whichever record the
+         collection before it kept. */
+      memcpy (rec, M.c[i].rec, 256);
+      with_names (rec, o);
+      if (!is_version (i, rec))
+        memcpy (M.c[i].alt[M.c[i].nalt < 4 ? M.c[i].nalt++ : 3], rec, 256);
+    }
   observe (&O);
   snprintf (ctx, sizeof (ctx), "after %s%s",
             o->kind == OP_STORE ? "store" : o->kind == OP_DEL ? "delete"
+            : o->kind == OP_UPD ? "update"
             : o->kind == OP_RESET ? "reset" : "boot", st ? " (cut)" : "");
   switch (o->kind)
     {
@@ -455,6 +554,7 @@ step (struct op *o, long cut, int mode)
           if (M.n < MAXC && (!full || st))
             {
               memcpy (M.c[M.n].rec, rec, 256);
+              M.c[M.n].nalt = 0;
               M.c[M.n].born = ++n_born;
               M.c[M.n].rp = o->rp;
               M.c[M.n].user = o->user;
@@ -482,6 +582,31 @@ step (struct op *o, long cut, int mode)
         for (i = 0; i < (int)NSLOT; i++)
           if (!memcmp (SLOT (i)->nonce, o->nonce, 32))
             fail ("%s: record still in flash (slot %d)", ctx, i);
+      break;
+    case OP_UPD:
+      i = model_index (o->nonce);
+      if (st == 0 && !o->worn && ret != (i < 0))
+        fail ("update returned %d", ret);
+      if (st == 0 && ret == 0 && o->worn && o->worn_page < 0)
+        fail ("update reported success on worn flash");
+      if (i >= 0)
+        {
+          memcpy (rec, M.c[i].rec, 256);
+          with_names (rec, o);
+          if (st == 0 && ret == 0)
+            {
+              /* The old names are nowhere in flash any more. */
+              if (memcmp (rec, M.c[i].rec, 256))
+                for (full = 0; full < (int)NSLOT; full++)
+                  if (!memcmp ((const uint8_t *)SLOT (full) + 4,
+                               M.c[i].rec + 4, 252))
+                    fail ("%s: old record still in flash (slot %d)", ctx,
+                          full);
+              memcpy (M.c[i].rec, rec, 256);
+              M.c[i].nalt = 0;
+            }
+        }
+      resolve (&O, 0, st != 0 || o->worn, ctx);
       break;
     case OP_RESET:
       if (st == 0 || memcmp (host_flash, M.key, 64))
@@ -538,6 +663,7 @@ snap_load (const struct snap *s)
 }
 
 static int n_users = 6, n_rps = 2, p_del = 40, p_reset = 0, p_worn = 0;
+static int p_upd = 15;
 static int worn_page = 0, p_boot = 0;
 static int worn_mode = 1;
 
@@ -549,6 +675,24 @@ gen (struct op *o)
   memset (o, 0, sizeof (*o));
   if (x < (unsigned)p_reset)
     o->kind = OP_RESET;
+  else if (M.n && x < (unsigned)(p_reset + p_del + p_upd)
+           && x >= (unsigned)(p_reset + p_del))
+    {
+      unsigned i;
+
+      /* New names, of a credential stored or (now and then) not. */
+      o->kind = OP_UPD;
+      memcpy (o->nonce, M.c[rnd (M.n)].rec + 36, 32);
+      if (rnd (10) == 0)
+        for (i = 0; i < 32; i++)
+          o->nonce[i] = orand ();
+      o->rk.name_len = rnd (RK_NAME_MAX + 1);
+      for (i = 0; i < o->rk.name_len; i++)
+        o->rk.name[i] = orand ();
+      o->rk.disp_len = rnd (RK_DISP_MAX + 1);
+      for (i = 0; i < o->rk.disp_len; i++)
+        o->rk.disp[i] = orand ();
+    }
   else if (M.n && x < (unsigned)(p_reset + p_del))
     {
       o->kind = OP_DEL;
@@ -582,6 +726,8 @@ note (const struct op *o, long cut, int mode)
     H ("S(rp%d,u%d)", o->rp, o->user);
   else if (o->kind == OP_DEL)
     H ("D(%s)", model_index (o->nonce) < 0 ? "none" : "x");
+  else if (o->kind == OP_UPD)
+    H ("U(%s)", model_index (o->nonce) < 0 ? "none" : "x");
   else
     H (o->kind == OP_RESET ? "R" : "B");
   if (o->worn)
@@ -710,6 +856,7 @@ main (int argc, char **argv)
   modes = argc > 5 ? argv[5] : "0123";
   seed0 = argc > 6 ? atoi (argv[6]) : 0;
   p_del = env ("PDEL", p_del);
+  p_upd = env ("PUPD", p_upd);
   p_reset = env ("PRESET", p_reset);
   p_worn = env ("PWORN", p_worn);
   worn_page = env ("WORNPAGE", 0);
@@ -749,7 +896,7 @@ main (int argc, char **argv)
               defer_boot = 0;
               if (st == 1 && p_boot)
                 boots (m);
-              if (!o.worn && (o.kind == OP_STORE || o.kind == OP_DEL))
+              if (!o.worn && o.kind != OP_RESET && o.kind != OP_BOOT)
                 {
                   sum_cred_ops++;
                   sum_erases += host_n_erases - e0;
@@ -836,7 +983,8 @@ main (int argc, char **argv)
           pages, cap, seed0, seed0 + seeds - 1, len, cuts, modes, n_ops,
           n_branches, dups_seen, max_erases_op, max_writes_op);
   if (sum_cred_ops)
-    printf (", %.2f erases per store/delete", (double)sum_erases / sum_cred_ops);
+    printf (", %.2f erases per store/delete/update",
+            (double)sum_erases / sum_cred_ops);
   printf (": %s\n", fails ? "FAILED" : "ok");
   return fails != 0;
 }

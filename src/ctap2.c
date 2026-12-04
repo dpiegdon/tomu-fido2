@@ -1,12 +1,13 @@
 /*
  * ctap2.c - FIDO2 / CTAP2 authenticator commands
  *
- * Implements CTAP 2.0: authenticatorMakeCredential, GetAssertion,
- * GetNextAssertion, GetInfo, ClientPIN (PIN/UV auth protocols 1 and 2 of
- * CTAP 2.1, with the pinUvAuthToken permissions) and Reset, plus
- * the hmac-secret extension, the CTAP 2.1 credProtect extension and the
- * CTAP 2.1 prototype ("FIDO_2_1_PRE") of authenticatorCredentialManagement.
- * ES256 and EdDSA (Ed25519), "packed" self attestation.
+ * Implements CTAP 2.1 ("FIDO_2_1"): authenticatorMakeCredential,
+ * GetAssertion, GetNextAssertion, GetInfo, ClientPIN (PIN/UV auth
+ * protocols 1 and 2, pinUvAuthToken with permissions), Reset,
+ * CredentialManagement (also as its prototype, "FIDO_2_1_PRE") and
+ * Selection, the hmac-secret and credProtect extensions.  ES256 and EdDSA
+ * (Ed25519), "packed" self attestation.  Where this deviates from CTAP
+ * 2.1, on purpose or for want of room, is listed in DESIGN.md.
  *
  * Copyright (C) 2026 David Piegdon <dgit@piegdon.de>
  *
@@ -43,7 +44,9 @@
 #define CMD_CLIENT_PIN          0x06
 #define CMD_RESET               0x07
 #define CMD_GET_NEXT_ASSERTION  0x08
-#define CMD_CRED_MGMT           0x41    /* prototype, see cred_mgmt () */
+#define CMD_CRED_MGMT           0x0a
+#define CMD_SELECTION           0x0b
+#define CMD_CRED_MGMT_PRE       0x41    /* prototype, see cred_mgmt () */
 
 /* authenticatorData flags */
 #define AD_UP   0x01
@@ -80,6 +83,9 @@ static const uint8_t ga_keys[] = {
 #define F_PARAMS        0x100
 #define F_EDDSA         0x200   /* with F_ALG: EdDSA chosen, not ES256 */
 #define F_HS_V2         0x400   /* hmac-secret uses PIN protocol 2 */
+#define F_EP            0x800   /* enterpriseAttestation given */
+#define F_RK_GIVEN      0x1000  /* the "rk" option given, true or false */
+#define F_HS_BADAUTH    0x2000  /* hmac-secret: saltAuth of a wrong length */
 
 static const char option_names[] = "up\0uv\0rk\0";
 
@@ -122,15 +128,20 @@ static const uint8_t aaguid[16] = {
 
 /* authenticatorGetInfo response, split around the clientPin value. */
 static const char info_a[] =
-  "\xa9"
-  "\x01\x83\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
+  "\xaa"
+  "\x01\x84\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
+  "\x68" "FIDO_2_1"
   "\x02\x82\x6b" "credProtect" "\x6b" "hmac-secret"
   "\x03\x50"
   "\x94\x15\x16\xfd\x44\xfe\xda\x7a\xa5\xcd\x1a\x1c\x73\xbe\x58\xda"
-  "\x04\xa5\x62" "rk" "\xf5\x62" "up" "\xf5\x69" "clientPin";
+  /* options, in canonical order: shorter keys first */
+  "\x04\xa6\x62" "rk" "\xf5\x62" "up" "\xf5"
+  "\x68" "credMgmt" "\xf5"     /* authenticatorCredentialManagement */
+  "\x69" "clientPin";
 static const char info_b[] =
-  /* clientPIN getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1) */
+  /* clientPIN getPinUvAuthTokenUsingPinWithPermissions */
   "\x6e" "pinUvAuthToken" "\xf5"
+  /* the prototype of credential management, command 0x41 */
   "\x75" "credentialMgmtPreview" "\xf5"
   "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
   "\x06\x82\x02\x01"            /* pinUvAuthProtocols: [2, 1] */
@@ -141,7 +152,8 @@ static const char info_b[] =
   /* algorithms (CTAP 2.1), preferred first: ES256 is the faster here */
   "\x0a\x82"
   "\xa2\x63" "alg" "\x26" "\x64" "type" "\x6a" "public-key"
-  "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key";
+  "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key"
+  "\x0d\x04";                   /* minPINLength: 4 code points */
 
 /*
  * PIN protocol state, regenerated on every power up.  One key agreement
@@ -166,6 +178,7 @@ static uint8_t pin_fails;               /* consecutive mismatches */
 #define TP_MC           0x01    /* permissions as in CTAP 2.1 */
 #define TP_GA           0x02
 #define TP_CM           0x04
+#define TP_LCM          0x08    /* getPINToken's: cm for the prototype only */
 #define TP_V2           0x20    /* handed out with PIN protocol 2 */
 #define TP_RP           0x40    /* bound to TOK_RP */
 #define TP_USED         0x80    /* used at least once */
@@ -264,6 +277,30 @@ parse_cose (struct cbor *c, const uint8_t **xy)
   return (xy[0] && xy[1]) ? 0 : -1;
 }
 
+/* PublicKeyCredentialUserEntity: id, name and displayName to S[0], S[1]
+   and S[2], their lengths to LEN[0..2]; what is absent is left as it was,
+   other members are skipped. */
+static int
+parse_user (struct cbor *c, const uint8_t **s, uint32_t *len)
+{
+  uint32_t m;
+  int t;
+
+  if (cbor_expect (c, CBOR_MAP, &m))
+    return -1;
+
+  while (m--)
+    {
+      t = tkey (c, "id\0name\0displayName\0");
+      if (t < 0 || (t ? cbor_str (c, t == 1 ? CBOR_BSTR : CBOR_TSTR,
+                                  &s[t - 1], &len[t - 1])
+                      : cbor_skip (c)))
+        return -1;
+    }
+
+  return 0;
+}
+
 static uint8_t
 parse_request (struct req *r, struct cbor *c, int ga)
 {
@@ -286,8 +323,12 @@ parse_request (struct req *r, struct cbor *c, int ga)
       if (ga)
         k = (k >= 1 && k <= (int32_t)sizeof (ga_keys)) ? ga_keys[k - 1] : 0;
       else if (k > K_PIN_PROTO)
-        /* e.g. CTAP 2.1 enterpriseAttestation (0x0a) is not an rpId */
-        k = 0;
+        {
+          /* enterpriseAttestation (0x0a) is not an rpId */
+          if (k == 10)
+            r->flags |= F_EP;
+          k = 0;
+        }
 
       switch (k)
         {
@@ -313,24 +354,11 @@ parse_request (struct req *r, struct cbor *c, int ga)
           break;
 
         case K_USER:
-          TRY (cbor_expect (c, CBOR_MAP, &m));
-          while (m--)
-            {
-              t = tkey (c, "id\0name\0displayName\0");
-              TRY (t < 0);
-              if (t == 1)
-                {
-                  TRY (cbor_str (c, CBOR_BSTR, &r->uid, &r->uid_len)
-                       || r->uid_len > RK_UID_MAX);
-                  r->flags |= F_USER;
-                }
-              else if (t == 2)
-                TRY (cbor_str (c, CBOR_TSTR, &r->name, &r->name_len));
-              else if (t == 3)
-                TRY (cbor_str (c, CBOR_TSTR, &r->disp, &r->disp_len));
-              else
-                TRY (cbor_skip (c));
-            }
+          /* uid, name and disp are in this order, so are their lengths. */
+          TRY (parse_user (c, &r->uid, &r->uid_len)
+               || r->uid_len > RK_UID_MAX);
+          if (r->uid != r->rp_id_hash)
+            r->flags |= F_USER;
           break;
 
         case K_PARAMS:
@@ -340,7 +368,7 @@ parse_request (struct req *r, struct cbor *c, int ga)
             {
               uint32_t e;
               int32_t alg = 0;
-              uint8_t type_ok = 0;
+              uint8_t type_ok = 0, got = 0;
               const uint8_t *s;
 
               TRY (cbor_expect (c, CBOR_MAP, &e));
@@ -348,6 +376,7 @@ parse_request (struct req *r, struct cbor *c, int ga)
                 {
                   t = tkey (c, "alg\0type\0");
                   TRY (t < 0);
+                  got |= t;
                   if (t == 1)
                     TRY (cbor_int (c, &alg));
                   else if (t == 2)
@@ -358,8 +387,14 @@ parse_request (struct req *r, struct cbor *c, int ga)
                   else
                     TRY (cbor_skip (c));
                 }
-              /* The first one we support, in the platform's order. */
-              if (type_ok && !(r->flags & F_ALG) && (alg == -7 || alg == -8))
+              /* CTAP 2.1, 6.1.2 step 3: every element is checked, and one
+                 without "alg" or "type" makes the parameter as good as
+                 missing.  The first one we support, in the platform's
+                 order. */
+              if (got != 3)
+                r->flags &= ~F_PARAMS;
+              else if (type_ok && !(r->flags & F_ALG)
+                       && (alg == -7 || alg == -8))
                 r->flags |= F_ALG | (alg == -8 ? F_EDDSA : 0);
             }
           break;
@@ -395,7 +430,7 @@ parse_request (struct req *r, struct cbor *c, int ga)
                 }
               else
                 {
-                  uint32_t e, iv;
+                  uint32_t e;
                   uint32_t alen = 0;
                   uint32_t proto = NO_PROTO;
 
@@ -423,12 +458,12 @@ parse_request (struct req *r, struct cbor *c, int ga)
                     proto = alen == 32 ? 2 : 1;
                   if (!PP_KNOWN (proto))
                     return CTAP1_ERR_INVALID_PARAMETER;
-                  /* saltEnc: one or two salts, after protocol 2's IV */
-                  iv = PP_IV_LEN (proto);
-                  if (!r->peer[0] || alen != PP_MAC_LEN (proto)
-                      || (r->salt_len != iv + 32 && r->salt_len != iv + 64))
+                  if (!r->peer[0] || !r->salt_enc || !r->salt_auth)
                     return CTAP2_ERR_MISSING_PARAMETER;
-                  r->flags |= F_HMAC | (proto == 2 ? F_HS_V2 : 0);
+                  /* The lengths are looked at once the shared secret is
+                     known, as CTAP 2.1, 12.5 has it (hmac_secret_out ()). */
+                  r->flags |= F_HMAC | (proto == 2 ? F_HS_V2 : 0)
+                              | (alen != PP_MAC_LEN (proto) ? F_HS_BADAUTH : 0);
                 }
             }
           break;
@@ -441,6 +476,8 @@ parse_request (struct req *r, struct cbor *c, int ga)
 
               t = tkey (c, option_names);
               TRY (t < 0);
+              if (t == 3)
+                r->flags |= F_RK_GIVEN;
               if (t)
                 {
                   TRY (cbor_bool (c, &b));
@@ -695,10 +732,48 @@ token_use (uint32_t p, const uint8_t *a, uint32_t a_len, const uint8_t *b,
   return CTAP2_OK;
 }
 
+/* The touch of makeCredential and getAssertion: one that does not come
+   is CTAP2_ERR_OPERATION_DENIED there (CTAP 2.1, 6.1.2 steps 1 and 14,
+   6.2.2 steps 1 and 9). */
+static uint8_t
+wait_up (void)
+{
+  uint8_t err = ctap_wait_up (UP_NORMAL);
+
+  return err == CTAP2_ERR_USER_ACTION_TIMEOUT ? CTAP2_ERR_OPERATION_DENIED
+                                               : err;
+}
+
+/* CTAP 2.1, 6.1.2 and 6.2.2, steps 1 and 2: the zero-length
+   pinUvAuthParam, and the protocol of any other. */
+static uint8_t
+check_pin_proto (const struct req *r)
+{
+  uint8_t err;
+
+  if (!(r->flags & F_PIN_AUTH))
+    return CTAP2_OK;
+
+  if (r->pin_auth_len == 0)
+    {
+      /* Platform is probing which authenticator the user wants. */
+      err = wait_up ();
+      if (err)
+        return err;
+      return st.pin_set ? CTAP2_ERR_PIN_INVALID : CTAP2_ERR_PIN_NOT_SET;
+    }
+
+  if (!PP_KNOWN (r->pin_proto))
+    return r->pin_proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
+                                    : CTAP1_ERR_INVALID_PARAMETER;
+  return CTAP2_OK;
+}
+
 /*
  * Decide whether the request carries a valid pinAuth for PERM (TP_MC or
- * TP_GA).  *UV is set to AD_UV if the user has been verified by PIN.  A
- * token not yet bound to an RP is bound to this request's.
+ * TP_GA), after check_pin_proto ().  *UV is set to AD_UV if the user has
+ * been verified by PIN.  A token not yet bound to an RP is bound to this
+ * request's.
  */
 static uint8_t
 check_pin_auth (const struct req *r, uint8_t perm, uint8_t *uv)
@@ -710,20 +785,7 @@ check_pin_auth (const struct req *r, uint8_t perm, uint8_t *uv)
   if (!(r->flags & F_PIN_AUTH))
     return CTAP2_OK;
 
-  if (r->pin_auth_len == 0)
-    {
-      /* Platform is probing which authenticator the user wants. */
-      err = ctap_wait_up (UP_NORMAL);
-      if (err)
-        return err;
-      return st.pin_set ? CTAP2_ERR_PIN_INVALID : CTAP2_ERR_PIN_NOT_SET;
-    }
-
-  /* CTAP 2.1, 6.1.2 and 6.2.2, step 2 */
-  if (!PP_KNOWN (r->pin_proto))
-    return r->pin_proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
-                                    : CTAP1_ERR_INVALID_PARAMETER;
-
+  /* CTAP 2.0's answer: CTAP 2.1 would ignore the pinUvAuthParam. */
   if (!st.pin_set)
     return CTAP2_ERR_PIN_NOT_SET;
 
@@ -743,16 +805,13 @@ check_pin_auth (const struct req *r, uint8_t perm, uint8_t *uv)
 }
 
 /* Check the PIN hash sent by the platform, encrypted with protocol P
-   (16 bytes, after protocol 2's IV), maintaining retry counters. */
+   (LEN bytes: 16, after protocol 2's IV), maintaining retry counters.
+   The caller has checked that attempts are left. */
 static uint8_t
-verify_pin (uint32_t p, const uint8_t *shared, const uint8_t *pin_hash_enc)
+verify_pin (uint32_t p, const uint8_t *shared, const uint8_t *pin_hash_enc,
+            uint32_t len)
 {
   uint8_t buf[16];
-
-  if (st.retries == 0)
-    return CTAP2_ERR_PIN_BLOCKED;
-  if (pin_fails >= 3)
-    return CTAP2_ERR_PIN_AUTH_BLOCKED;
 
   /* Count the attempt before looking at it.  If that can not be
      recorded, no attempt is granted. */
@@ -760,10 +819,12 @@ verify_pin (uint32_t p, const uint8_t *shared, const uint8_t *pin_hash_enc)
   if (state_save ())
     return CTAP2_ERR_PIN_BLOCKED;
 
-  memcpy (buf, pin_hash_enc + PP_IV_LEN (p), sizeof (buf));
-  pp_crypt (p, shared, pin_hash_enc, buf, sizeof (buf), 1);
-
-  if (ct_cmp (buf, st.pin_hash, PIN_HASH_SIZE))
+  /* Another length does not decrypt to a PIN hash: a mismatch, as CTAP
+     2.1 (6.5.5.6, 6.5.5.7.1 and .2) has it. */
+  if (len != PP_IV_LEN (p) + sizeof (buf)
+      || (memcpy (buf, pin_hash_enc + PP_IV_LEN (p), sizeof (buf)),
+          pp_crypt (p, shared, pin_hash_enc, buf, sizeof (buf), 1),
+          ct_cmp (buf, st.pin_hash, PIN_HASH_SIZE)))
     {
       new_ka_key ();
       pin_fails++;
@@ -784,23 +845,39 @@ verify_pin (uint32_t p, const uint8_t *shared, const uint8_t *pin_hash_enc)
 }
 
 /* Set the PIN, padded to 64 bytes and encrypted with protocol P (after
-   protocol 2's IV). */
+   protocol 2's IV) into LEN bytes. */
 static uint8_t
-set_new_pin (uint32_t p, const uint8_t *shared, const uint8_t *new_pin_enc)
+set_new_pin (uint32_t p, const uint8_t *shared, const uint8_t *new_pin_enc,
+             uint32_t len)
 {
   uint8_t pin[64];
   uint8_t hash[HASH_SIZE];
-  uint32_t len, chars;
+  uint32_t n, chars;
+
+  /* CTAP 2.1, 6.5.5.5 and 6.5.5.6: what does not decrypt (protocol 1:
+     not whole blocks; protocol 2: no IV or not whole blocks after it) is
+     CTAP2_ERR_PIN_AUTH_INVALID, a paddedNewPin of other than 64 bytes
+     CTAP1_ERR_INVALID_PARAMETER. */
+  n = len - PP_IV_LEN (p);
+  if (len < PP_IV_LEN (p) || n % 16)
+    return CTAP2_ERR_PIN_AUTH_INVALID;
+  if (n != sizeof (pin))
+    return CTAP1_ERR_INVALID_PARAMETER;
 
   memcpy (pin, new_pin_enc + PP_IV_LEN (p), sizeof (pin));
   pp_crypt (p, shared, new_pin_enc, pin, sizeof (pin), 1);
 
-  /* Zero padded; at least 4 code points, at most 63 bytes. */
+  /* Zero padded; at least 4 code points (minPINLength), at most 63
+     bytes.  A zero byte is padding, never part of the PIN: one followed
+     by more of the PIN is refused (CTAP 2.1 allows additional
+     constraints), rather than the PIN cut there. */
   for (len = 0, chars = 0; len < sizeof (pin) && pin[len]; len++)
     if ((pin[len] & 0xc0) != 0x80)
       chars++;
+  for (n = len; n < sizeof (pin) && !pin[n]; n++)
+    ;
 
-  if (chars < 4 || len == sizeof (pin))
+  if (chars < 4 || len == sizeof (pin) || n != sizeof (pin))
     return CTAP2_ERR_PIN_POLICY_VIOLATION;
 
   /*
@@ -909,7 +986,9 @@ client_pin (struct cbor *c, struct cbw *w)
         }
     }
 
-  if (!PP_KNOWN (proto))
+  /* Every subcommand but getPINRetries needs the protocol (CTAP 2.1,
+     6.5.5.2). */
+  if (!PP_KNOWN (proto) && (proto != NO_PROTO || sub != 1))
     return proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
                              : CTAP1_ERR_INVALID_PARAMETER;
   iv = PP_IV_LEN (proto);
@@ -940,39 +1019,48 @@ client_pin (struct cbor *c, struct cbw *w)
       return sub ? CTAP2_ERR_INVALID_SUBCOMMAND : CTAP2_ERR_MISSING_PARAMETER;
     }
 
-  /* The remaining subcommands all start with a key agreement.  The
-     lengths are those of the protocol: a pinUvAuthParam of 16 or 32
-     bytes, the encrypted 64-byte PIN and 16-byte PIN hash after protocol
-     2's IV. */
-  if (!peer[0]
-      || (sub < 5 && (auth_len != PP_MAC_LEN (proto) || new_len != iv + 64))
-      || (sub != 3 && hash_len != iv + 16)
-      || (sub == 9 && !(got & 1)))
+  /* The remaining subcommands all start with a key agreement, in the
+     order of CTAP 2.1, 6.5.5.5 to 6.5.5.7.2.  First the parameters
+     they must have; their lengths are looked at where those steps use
+     them. */
+  if (!peer[0] || (sub < 5 && (!pin_auth || !new_pin_enc))
+      || (sub != 3 && !pin_hash_enc) || (sub == 9 && !(got & 1)))
     return CTAP2_ERR_MISSING_PARAMETER;
 
-  /* CTAP 2.1, 6.5.5.7.1 and .2, before the PIN is looked at.  be, lbw,
-     acfg (2.1) and pcmr (2.2) are not supported; undefined bits are
-     ignored.  cm is granted for the prototype credential management,
-     although CTAP 2.1 ties it to credMgmt (Chromium asks for it). */
+  /* be, lbw, acfg (2.1) and pcmr (2.2) are not supported; undefined
+     bits are ignored. */
   if (sub == 9 ? !perm : sub == 5 && got)
     return CTAP1_ERR_INVALID_PARAMETER;
   if (sub == 9 && (perm & 0x78))
     return CTAP2_ERR_UNAUTHORIZED_PERMISSION;
 
+  /* CTAP 2.0's answer for a key without a PIN, which CTAP 2.1 leaves
+     open. */
   if (!st.pin_set != (sub == 3))
     return sub == 3 ? CTAP2_ERR_PIN_AUTH_INVALID : CTAP2_ERR_PIN_NOT_SET;
+
+  /* No attempts left, before the key agreement; and those left only
+     after a power cycle (pin_fails, see verify_pin ()). */
+  if (sub != 3)
+    {
+      if (st.retries == 0)
+        return CTAP2_ERR_PIN_BLOCKED;
+      if (pin_fails >= 3)
+        return CTAP2_ERR_PIN_AUTH_BLOCKED;
+    }
 
   if (ecdh_shared (peer, proto, shared))
     return CTAP1_ERR_INVALID_PARAMETER;
 
   if (sub < 5
-      && check_mac (proto, shared, new_pin_enc, new_len,
-                    sub == 4 ? pin_hash_enc : NULL, hash_len, pin_auth))
+      && (auth_len != PP_MAC_LEN (proto)
+          || check_mac (proto, shared, new_pin_enc, new_len,
+                        sub == 4 ? pin_hash_enc : NULL, hash_len, pin_auth)))
     return CTAP2_ERR_PIN_AUTH_INVALID;
 
   if (sub != 3)
     {
-      err = verify_pin (proto, shared, pin_hash_enc);
+      err = verify_pin (proto, shared, pin_hash_enc, hash_len);
       if (err)
         return err;
     }
@@ -980,18 +1068,19 @@ client_pin (struct cbor *c, struct cbw *w)
   if (sub < 5)
     {
       w->p--;                   /* no response body */
-      return set_new_pin (proto, shared, new_pin_enc);
+      return set_new_pin (proto, shared, new_pin_enc, new_len);
     }
 
   /*
    * A new token, which replaces the one before (CTAP 2.1, 6.5.5.7).
-   * getPINToken's has the default permissions mc and ga, and cm, which
-   * the prototype credential management does not ask of it in CTAP 2.1;
-   * like a token without rpId, it is bound to the RP of its first
-   * makeCredential or getAssertion.
+   * getPINToken's has the default permissions mc and ga, and for the
+   * prototype credential management (command 0x41), which asks for no
+   * permission (6.13), TP_LCM; like a token without rpId, it is bound to
+   * the RP of its first makeCredential or getAssertion.
    */
   rng (pin_token, sizeof (pin_token));
-  tok_perm = sub == 5 ? TP_MC | TP_GA | TP_CM : perm & (TP_MC | TP_GA | TP_CM);
+  tok_perm = sub == 5 ? TP_MC | TP_GA | TP_LCM
+                      : perm & (TP_MC | TP_GA | TP_CM);
   if (proto == 2)
     tok_perm |= TP_V2;
   if (rp_id)
@@ -1180,7 +1269,36 @@ rp_id_trunc (uint8_t *out, const uint8_t *id, uint32_t len)
   return used + n;
 }
 
-static int __attribute__ ((noinline))
+/* The user name S[0] (LEN[0] bytes) and display name S[1] of RK, as they
+   are stored: not at all if they are not acceptable text, cut to the
+   stored size at a character boundary if they are long.  Nothing of
+   names stored before stays in RK. */
+static void
+set_names (struct rk *rk, const uint8_t *const *s, const uint32_t *len)
+{
+  uint8_t *const to[2] = { rk->name, rk->disp };
+  static const uint8_t max[2] = { RK_NAME_MAX, RK_DISP_MAX };
+  uint32_t n[2];
+  int i;
+
+  for (i = 0; i < 2; i++)
+    {
+      n[i] = text_ok (s[i], len[i]) ? utf8_trunc (s[i], len[i], max[i]) : 0;
+      memset (to[i], 0, max[i]);
+      memcpy (to[i], s[i], n[i]);
+    }
+  rk->name_len = n[0];
+  rk->disp_len = n[1];
+}
+
+/* The status for what rk_store () or rk_update () returned. */
+static uint8_t
+store_status (int r)
+{
+  return !r ? CTAP2_OK : r == -1 ? CTAP2_ERR_KEY_STORE_FULL : CTAP1_ERR_OTHER;
+}
+
+static uint8_t __attribute__ ((noinline))
 store_resident (const struct req *r, const uint8_t *cred_id)
 {
   struct rk rk;
@@ -1194,16 +1312,11 @@ store_resident (const struct req *r, const uint8_t *cred_id)
   if (r->flags & F_EDDSA)
     rk.alg = RK_ED25519;
   rk.uid_len = r->uid_len;
-  /* Names which are not acceptable text are not stored. */
-  if (text_ok (r->name, r->name_len))
-    rk.name_len = utf8_trunc (r->name, r->name_len, RK_NAME_MAX);
-  if (text_ok (r->disp, r->disp_len))
-    rk.disp_len = utf8_trunc (r->disp, r->disp_len, RK_DISP_MAX);
   memcpy (rk.uid, r->uid, rk.uid_len);
-  memcpy (rk.name, r->name, rk.name_len);
-  memcpy (rk.disp, r->disp, rk.disp_len);
+  /* name and disp are in this order, so are their lengths. */
+  set_names (&rk, &r->name, &r->name_len);
 
-  return rk_store (&rk);
+  return store_status (rk_store (&rk));
 }
 
 static uint8_t __attribute__ ((noinline))
@@ -1220,24 +1333,36 @@ make_credential (const struct req *r, struct cbw *w)
   uint8_t ed = r->flags & F_EDDSA ? CRED_ED25519 : 0;
   uint8_t alg = ed ? COSE_EDDSA : COSE_ES256;
 
+  /* In the order of CTAP 2.1, 6.1.2.  Steps 1 and 2. */
+  err = check_pin_proto (r);
+  if (err)
+    return err;
+  /* Step 3 (see parse_request ()) */
   if ((r->flags & (F_USER | F_PARAMS)) != (F_USER | F_PARAMS))
     return CTAP2_ERR_MISSING_PARAMETER;
   if (!(r->flags & F_ALG))
     return CTAP2_ERR_UNSUPPORTED_ALGORITHM;
-  if (r->flags & F_UV)
-    /* No built-in user verification; PIN goes through pinAuth. */
-    return CTAP2_ERR_UNSUPPORTED_OPTION;
+  /* Step 5: no built-in user verification (a pinUvAuthParam makes "uv"
+     false), and never without a touch. */
+  if ((r->flags & (F_UV | F_PIN_AUTH)) == F_UV || !(r->flags & F_UP))
+    return CTAP2_ERR_INVALID_OPTION;
+  /* Step 7 */
+  if (st.pin_set && !(r->flags & F_PIN_AUTH))
+    return CTAP2_ERR_PIN_REQUIRED;
+  /* Step 9: no enterprise attestation. */
+  if (r->flags & F_EP)
+    return CTAP1_ERR_INVALID_PARAMETER;
   /* A stored RP ID is listed by credential management: one that is not
      acceptable text would break the listing for every RP. */
   if ((r->flags & F_RK) && !text_ok (r->rp_id, r->rp_id_len))
     return CTAP1_ERR_INVALID_PARAMETER;
 
+  /* Step 11 */
   err = check_pin_auth (r, TP_MC, &uv);
   if (err)
     return err;
-  if (st.pin_set && !uv)
-    return CTAP2_ERR_PIN_REQUIRED;
 
+  /* Step 13: excluded once touched, or when the touch does not come. */
   if (r->flags & F_LIST)
     {
       err = find_in_list (r, uv, &id, &rk);
@@ -1246,16 +1371,18 @@ make_credential (const struct req *r, struct cbw *w)
       if (id)
         {
           err = ctap_wait_up (UP_NORMAL);
-          return err ? err : CTAP2_ERR_CREDENTIAL_EXCLUDED;
+          return err == CTAP2_ERR_KEEPALIVE_CANCEL
+                 ? err : CTAP2_ERR_CREDENTIAL_EXCLUDED;
         }
     }
 
-  err = ctap_wait_up (UP_NORMAL);
+  err = wait_up ();
   if (err)
     return err;
-  /* A token used with a touch is used up (CTAP 2.1, 6.1.2 step 14.4). */
-  if (uv)
-    token_end ();
+  /* A touch uses the PIN token up, whether this request used it or not
+     (CTAP 2.1, 6.1.2 step 14.4: the permissions of the token in use are
+     cleared). */
+  token_end ();
 
   /* The kind is part of the derivation (see store.h): a resident ID is
      only valid with its slot, a credProtect 3 one only with UV, and
@@ -1318,15 +1445,7 @@ make_credential (const struct req *r, struct cbw *w)
 
   /* Stored last: an error before this point leaves the store (and an
      older credential of the account, which this replaces) as it was. */
-  switch (store_resident (r, cred_id))
-    {
-    case 0:
-      return CTAP2_OK;
-    case -1:
-      return CTAP2_ERR_KEY_STORE_FULL;
-    default:
-      return CTAP1_ERR_OTHER;
-    }
+  return store_resident (r, cred_id);
 }
 
 /* PublicKeyCredentialDescriptor of the credential TAG || NONCE. */
@@ -1439,11 +1558,17 @@ hmac_secret_out (const struct req *r, const uint8_t *shared, uint8_t *tag,
   uint8_t salt[64];
   uint32_t p = r->flags & F_HS_V2 ? 2 : 1;
   uint32_t iv = PP_IV_LEN (p);
-  uint32_t n = r->salt_len - iv;        /* 32 or 64, see parse_request () */
+  uint32_t n = r->salt_len - iv;
   uint32_t i;
 
-  if (check_mac (p, shared, r->salt_enc, r->salt_len, NULL, 0, r->salt_auth))
+  if ((r->flags & F_HS_BADAUTH)
+      || check_mac (p, shared, r->salt_enc, r->salt_len, NULL, 0,
+                    r->salt_auth))
     return CTAP2_ERR_PIN_AUTH_INVALID;
+  /* Decrypted, one or two salts; else CTAP1_ERR_INVALID_PARAMETER.  (A
+     saltEnc shorter than protocol 2's IV makes N huge.) */
+  if (n != 32 && n != 64)
+    return CTAP1_ERR_INVALID_PARAMETER;
 
   memcpy (salt, r->salt_enc + iv, n);
   pp_crypt (p, shared, r->salt_enc, salt, n, 1);
@@ -1562,6 +1687,8 @@ seq_next (uint8_t what, uint8_t left)
     {
       seq.rk = p;
       seq.left = left - 1;
+      /* Another 30 s from this one (CTAP 2.1, 6.3). */
+      ctap_next_ttl = NEXT_TTL;
     }
 
   return p;
@@ -1578,18 +1705,25 @@ get_assertion (const struct req *r, struct cbw *w)
   uint8_t count = 0;
   uint8_t flags, list_uv, mode, err;
 
-  if (r->flags & F_UV)
-    return CTAP2_ERR_UNSUPPORTED_OPTION;
-
+  /* In the order of CTAP 2.1, 6.2.2.  Steps 1 and 2. */
+  err = check_pin_proto (r);
+  if (err)
+    return err;
+  /* Step 4: no built-in user verification (a pinUvAuthParam makes "uv"
+     false); no "rk" option. */
+  if ((r->flags & (F_UV | F_PIN_AUTH)) == F_UV)
+    return CTAP2_ERR_INVALID_OPTION;
   /*
    * "up": false asks for an assertion without a touch.  It never yields
-   * an hmac-secret output: that would hand a secret to any program that
-   * can talk to the token.  Discoverable credentials are looked up as
-   * with a touch (OpenSSH asks whether a key exists that way).
+   * an hmac-secret output (CTAP 2.1, 12.5): that would hand a secret to
+   * any program that can talk to the token.  Discoverable credentials are
+   * looked up as with a touch (OpenSSH asks whether a key exists that
+   * way).
    */
-  if (!(r->flags & F_UP) && (r->flags & F_HMAC))
+  if ((r->flags & F_RK_GIVEN) || (!(r->flags & F_UP) && (r->flags & F_HMAC)))
     return CTAP2_ERR_UNSUPPORTED_OPTION;
 
+  /* Step 6 */
   err = check_pin_auth (r, TP_GA, &flags);
   if (err)
     return err;
@@ -1628,13 +1762,12 @@ get_assertion (const struct req *r, struct cbw *w)
 
   if (r->flags & F_UP)
     {
-      err = ctap_wait_up (UP_NORMAL);
+      err = wait_up ();
       if (err)
         return err;
-      /* Used up (CTAP 2.1, 6.2.2 step 9.4); a probe without touch is
-         not. */
-      if (flags)
-        token_end ();
+      /* Used up by the touch, as by makeCredential's (CTAP 2.1, 6.2.2
+         step 9.4); a probe without touch does not. */
+      token_end ();
       flags |= AD_UP;
     }
 
@@ -1679,17 +1812,38 @@ get_next_assertion (struct cbw *w, uint8_t left)
 #define CM_CRED_BEGIN   4       /* enumerateCredentialsBegin */
 #define CM_CRED_NEXT    5       /* enumerateCredentialsGetNextCredential */
 #define CM_DELETE       6       /* deleteCredential */
+#define CM_UPDATE       7       /* updateUserInformation */
 
 /*
- * authenticatorCredentialManagement as the CTAP 2.1 prototype: command
- * 0x41, advertised with "FIDO_2_1_PRE" and "credentialMgmtPreview",
- * authorised by a PIN token (PIN protocol 1 or 2) with the cm permission, as
- * CTAP 2.1 has it for command 0x0a (for 0x41 it asks for no permission).
- * Without updateUserInformation.  LEFT is what was left of an
+ * updateUserInformation (CTAP 2.1, 6.8.6) of the credential in slot P:
+ * the user entity U (id, name, displayName; their lengths in UL).  Only
+ * the names change; ID, key, credProtect level, hmac-secret outputs and
+ * the stamp, i.e. the place in the order of creation, stay.  Out of line:
+ * the record is not on the stack of the other subcommands.
+ */
+static uint8_t __attribute__ ((noinline))
+cm_update (const struct rk *p, const uint8_t *const *u, const uint32_t *ul)
+{
+  struct rk rk;
+
+  if (ul[0] != p->uid_len || memcmp (u[0], p->uid, ul[0]))
+    return CTAP1_ERR_INVALID_PARAMETER;
+
+  rk = *p;
+  set_names (&rk, u + 1, ul + 1);
+  return store_status (rk_update (p, &rk));
+}
+
+/*
+ * authenticatorCredentialManagement, command CMD: 0x0a (CTAP 2.1, 6.8),
+ * authorised by a PIN token (PIN protocol 1 or 2) with the cm permission,
+ * or its prototype 0x41 (6.13, advertised with "FIDO_2_1_PRE" and
+ * "credentialMgmtPreview"), which also takes getPINToken's tokens (which
+ * have no cm, see client_pin ()).  LEFT is what was left of an
  * enumeration before this message.
  */
 static uint8_t __attribute__ ((noinline))
-cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
+cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left, uint8_t cmd)
 {
   const uint8_t *params = NULL, *rp_hash = NULL, *cid = NULL, *auth = NULL;
   uint32_t sub = 0, proto = NO_PROTO, params_len = 0, cid_len = 0;
@@ -1699,6 +1853,10 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
   uint8_t priv[KEY_SIZE];
   uint8_t tag[HASH_SIZE];
   uint8_t pub[64];
+  /* updateUserInformation: id, name, displayName; absent ones empty,
+     never NULL (an absent id is told by its pointer). */
+  const uint8_t *u[3] = { tag, tag, tag };
+  uint32_t ul[3] = { 0, 0, 0 };
   uint8_t total = 0;
   uint8_t seen = 0;
   uint8_t err;
@@ -1732,6 +1890,8 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
                      || len != HASH_SIZE);
               else if (k == 2)
                 TRY (parse_desc (c, &cid, &cid_len));
+              else if (k == 3)
+                TRY (parse_user (c, u, ul));
               else
                 TRY (cbor_skip (c));
             }
@@ -1748,7 +1908,7 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
         }
     }
 
-  if (sub - 1 > CM_DELETE - 1)
+  if (sub - 1 > CM_UPDATE - 1)
     return sub ? CTAP2_ERR_INVALID_SUBCOMMAND : CTAP2_ERR_MISSING_PARAMETER;
 
   if (sub == CM_RP_NEXT || sub == CM_CRED_NEXT)
@@ -1763,22 +1923,28 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
     {
       uint8_t sb = sub;
 
-      /* Every other sub-command needs the PIN, even to count. */
+      /* Every other sub-command needs the PIN, even to count; in the
+         order of CTAP 2.1, 6.8.2 to 6.8.6 (CTAP2_ERR_PUAT_REQUIRED is
+         CTAP2_ERR_PIN_REQUIRED). */
       if (!auth)
         return CTAP2_ERR_PIN_REQUIRED;
-      if ((sub == CM_CRED_BEGIN && !rp_hash) || (sub == CM_DELETE && !cid))
+      if ((sub == CM_CRED_BEGIN && !rp_hash) || (sub >= CM_DELETE && !cid)
+          || (sub == CM_UPDATE && u[0] == tag))
         return CTAP2_ERR_MISSING_PARAMETER;
-      if (!st.pin_set)
-        return CTAP2_ERR_PIN_NOT_SET;
       if (!PP_KNOWN (proto))
         return proto == NO_PROTO ? CTAP2_ERR_MISSING_PARAMETER
                                  : CTAP1_ERR_INVALID_PARAMETER;
+      /* Without a PIN there is no token: said as CTAP 2.0 did. */
+      if (!st.pin_set)
+        return CTAP2_ERR_PIN_NOT_SET;
       /* authenticate (pinToken, subCommand || subCommandParams) of the
-         protocol, from a token with the cm permission.  One bound to an
-         RP (CTAP 2.1, 6.8): only for that RP's credentials, so not for
-         the counts and the list of RPs; deleteCredential checks below. */
+         protocol, from a token with the cm permission; for the prototype
+         getPINToken's do too.  One bound to an RP (6.8): only for that
+         RP's credentials, so not for the counts and the list of RPs;
+         deleteCredential and updateUserInformation check below. */
       err = token_use (proto, &sb, 1, params, params_len, auth, auth_len,
-                       TP_CM, sub == CM_DELETE ? tok_rp
+                       cmd == CMD_CRED_MGMT ? TP_CM : TP_CM | TP_LCM,
+                       sub >= CM_DELETE ? tok_rp
                        : sub == CM_CRED_BEGIN ? rp_hash : NULL);
       if (err)
         return err;
@@ -1795,12 +1961,14 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
           return CTAP2_OK;
         }
 
-      if (sub == CM_DELETE)
+      if (sub >= CM_DELETE)
         {
           /* After a collection there is one copy of each credential
              (see rk_gc), and a deletion that a power loss interrupts
-             leaves nothing that can not be reclaimed. */
-          rk_gc ();
+             leaves nothing that can not be reclaimed.  An update needs
+             the free page that a collection leaves (see rk_update). */
+          if (rk_gc () && sub == CM_UPDATE)
+            return CTAP1_ERR_OTHER;
           err = CTAP2_ERR_NO_CREDENTIALS;
           if (cid_len == CRED_ID_SIZE)
             while ((p = rk_find (p, NULL)) != NULL)
@@ -1810,6 +1978,8 @@ cred_mgmt (struct cbor *c, struct cbw *w, uint8_t left)
                 {
                   if (tok_rp_differs (p->rp_id_hash))
                     return CTAP2_ERR_PIN_AUTH_INVALID;
+                  if (sub == CM_UPDATE)
+                    return cm_update (p, u, ul);
                   if (rk_remove (p))
                     return CTAP1_ERR_OTHER;
                   err = CTAP2_OK;
@@ -1937,7 +2107,14 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
       break;
 
     case CMD_CRED_MGMT:
-      err = cred_mgmt (&c, &w, left);
+    case CMD_CRED_MGMT_PRE:
+      err = cred_mgmt (&c, &w, left, cmd);
+      break;
+
+    case CMD_SELECTION:
+      /* CTAP 2.1, 6.9: a touch, nothing else.  A timeout stays
+         CTAP2_ERR_USER_ACTION_TIMEOUT here. */
+      err = ctap_wait_up (UP_NORMAL);
       break;
 
     default:
