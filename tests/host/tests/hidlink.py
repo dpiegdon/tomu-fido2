@@ -78,7 +78,10 @@ class HidSim:
     def _recv(self, n):
         b = b""
         while len(b) < n:
-            c = self.sock.recv(n - len(b))
+            try:
+                c = self.sock.recv(n - len(b))
+            except OSError:             # closed by stop ()
+                return None
             if not c:
                 return None
             b += c

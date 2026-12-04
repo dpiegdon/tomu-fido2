@@ -21,7 +21,11 @@
  *   'p' press once (holds until user_presence_reset)
  *   'k' touch after ARG keepalive frames counted since the last reset
  *   'r' ctap_reset_allowed = ARG
- *   's' time scale: every hid_recv timeout is divided by ARG
+ *   's' time scale: hid_recv timeouts below 500 ms (the polls while the
+ *       firmware waits for a touch) are divided by ARG; the 500 ms of the
+ *       main loop, which is also the time the host has for the next frame
+ *       of a message, are not: a test process under load can take more
+ *       than 5 ms for that
  *   'L' answer with led_select instead of the keepalive count
  *   'q' quit
  */
@@ -237,7 +241,7 @@ hid_recv (struct usb_hid *usb_hid, uint8_t *buf, uint16_t len,
   alive = 0;
   pthread_mutex_lock (&mtx);
   clock_gettime (CLOCK_REALTIME, &ts);
-  ns = (uint64_t)timeout * 1000 / time_scale;
+  ns = (uint64_t)timeout * 1000 / (timeout < 500000 ? time_scale : 1);
   ts.tv_sec += ns / 1000000000;
   ts.tv_nsec += ns % 1000000000;
   if (ts.tv_nsec >= 1000000000)
