@@ -48,6 +48,9 @@ $(CRYPTO_OBJ): CFLAGS += -fno-sanitize=shift
 $(OUT)/fw_%.o: $(FW)/%.c $(wildcard $(FW)/*.h) Makefile | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# getInfo's firmwareVersion: rebuilt when the version changes.
+$(OUT)/fw_ctap2.o: $(ROOT)/version.mk
+
 $(OUT)/%.o: %.c hostlib.h $(wildcard $(FW)/*.h) Makefile | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 

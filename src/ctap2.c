@@ -36,6 +36,7 @@
 #include "cbor.h"
 #include "store.h"
 #include "ctap2.h"
+#include "version.h"
 
 /* Commands */
 #define CMD_MAKE_CREDENTIAL     0x01
@@ -128,7 +129,7 @@ static const uint8_t aaguid[16] = {
 
 /* authenticatorGetInfo response, split around the clientPin value. */
 static const char info_a[] =
-  "\xaa"
+  "\xab"
   "\x01\x84\x66" "U2F_V2" "\x68" "FIDO_2_0" "\x6c" "FIDO_2_1_PRE"
   "\x68" "FIDO_2_1"
   "\x02\x82\x6b" "credProtect" "\x6b" "hmac-secret"
@@ -138,24 +139,40 @@ static const char info_a[] =
   "\x04\xa7\x62" "rk" "\xf5\x62" "up" "\xf5"
   "\x68" "credMgmt" "\xf5"     /* authenticatorCredentialManagement */
   "\x69" "clientPin";
-static const char info_b[] =
-  /* clientPIN getPinUvAuthTokenUsingPinWithPermissions */
-  "\x6e" "pinUvAuthToken" "\xf5"
-  /* non-discoverable credentials without the PIN (make_credential ()) */
-  "\x70" "makeCredUvNotRqd" "\xf5"
-  /* the prototype of credential management, command 0x41 */
-  "\x75" "credentialMgmtPreview" "\xf5"
-  "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
-  "\x06\x82\x02\x01"            /* pinUvAuthProtocols: [2, 1] */
-  /* Without these two a client assumes it may send one credential ID per
-     request and asks about each of an account's credentials in turn. */
-  "\x07\x08"                    /* maxCredentialCountInList: 8 */
-  "\x08\x18\x40"                /* maxCredentialIdLength: CRED_ID_SIZE */
-  /* algorithms (CTAP 2.1), preferred first: ES256 is the faster here */
-  "\x0a\x82"
-  "\xa2\x63" "alg" "\x26" "\x64" "type" "\x6a" "public-key"
-  "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key"
-  "\x0d\x04";                   /* minPINLength: 4 code points */
+/* The rest.  Its last member, firmwareVersion (6.4: it "MUST increase"
+   whenever a code change is released), is the version of version.mk,
+   major.minor.build, as the 32-bit 0x00MMmmbb after INFO_B. */
+#define INFO_B \
+  /* clientPIN getPinUvAuthTokenUsingPinWithPermissions */ \
+  "\x6e" "pinUvAuthToken" "\xf5" \
+  /* non-discoverable credentials without the PIN, make_credential () */ \
+  "\x70" "makeCredUvNotRqd" "\xf5" \
+  /* the prototype of credential management, command 0x41 */ \
+  "\x75" "credentialMgmtPreview" "\xf5" \
+  "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */ \
+  "\x06\x82\x02\x01"            /* pinUvAuthProtocols: [2, 1] */ \
+  /* Without these two a client assumes it may send one credential ID per \
+     request and asks about each of an account's credentials in turn. */ \
+  "\x07\x08"                    /* maxCredentialCountInList: 8 */ \
+  "\x08\x18\x40"                /* maxCredentialIdLength: CRED_ID_SIZE */ \
+  /* algorithms (CTAP 2.1), preferred first: ES256 is the faster here */ \
+  "\x0a\x82" \
+  "\xa2\x63" "alg" "\x26" "\x64" "type" "\x6a" "public-key" \
+  "\xa2\x63" "alg" "\x27" "\x64" "type" "\x6a" "public-key" \
+  "\x0d\x04"                    /* minPINLength: 4 code points */ \
+  "\x0e\x1a"                    /* firmwareVersion: 4 bytes follow */
+static const struct
+{
+  char s[sizeof (INFO_B) - 1] __attribute__ ((nonstring));
+  uint8_t version[4];
+} info_b = {
+  INFO_B, { 0, FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_BUILD }
+};
+_Static_assert (sizeof (info_b) == sizeof (INFO_B) - 1 + 4, "no padding");
+/* Canonical CBOR wants the shortest form: four bytes only from 0x10000. */
+_Static_assert (FW_VERSION_MAJOR >= 1 && FW_VERSION_MAJOR <= 255
+                && FW_VERSION_MINOR <= 255 && FW_VERSION_BUILD <= 255,
+                "firmwareVersion needs a 32-bit CBOR integer");
 
 /*
  * PIN protocol state, regenerated on every power up.  One key agreement
@@ -2084,7 +2101,7 @@ ctap2_process (const uint8_t *req, uint32_t req_len,
     case CMD_GET_INFO:
       cbw_raw (&w, info_a, sizeof (info_a) - 1);
       cbw_head (&w, CBOR_SIMPLE, st.pin_set ? CBOR_TRUE : CBOR_FALSE);
-      cbw_raw (&w, info_b, sizeof (info_b) - 1);
+      cbw_raw (&w, &info_b, sizeof (info_b));
       err = CTAP2_OK;
       break;
 

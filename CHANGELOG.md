@@ -120,6 +120,9 @@
   python-fido2 no longer ask for it there either; `ssh-keygen` asks for
   the PIN only for `-O resident` keys.  Costs 24 bytes of
   flash, no RAM.
+- getInfo reports the firmware version as `firmwareVersion` (CTAP 2.1),
+  major << 16 | minor << 8 | build: 0x10001 for 1.0.1, shown by
+  `fido2-token -I` as `fwversion`.  Costs 8 bytes of flash.
 
 ## 1.0.1
 

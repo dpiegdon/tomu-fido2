@@ -36,7 +36,7 @@ def upcalls(d):
 def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
-    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8, 10, 13}
+    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 14}
     assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"]
     assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
@@ -51,6 +51,7 @@ def test_get_info(dev):
     assert r[10] == [{"alg": -7, "type": "public-key"},
                      {"alg": -8, "type": "public-key"}]
     assert r[13] == 4                   # minPINLength (more in test_fido21)
+    assert r[14] == FW_VERSION          # firmwareVersion (test_fido21)
     # fido2 parses it in strict (canonical) mode
     info = Ctap2(DirectDevice(dev)).info
     assert info.options["clientPin"] is False

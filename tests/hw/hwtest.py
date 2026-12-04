@@ -447,6 +447,12 @@ def t_info(k, S):
     assert i.pin_uv_protocols == [2, 1]
     assert i.max_msg_size == 1024
     assert [a["alg"] for a in i.algorithms] == [-7, -8], i.algorithms
+    # firmwareVersion (0x0e): the version CTAPHID_INIT reports (version.mk),
+    # as 0x00MMmmbb
+    major, minor, build = k.dev.device_version
+    assert i.firmware_version == major << 16 | minor << 8 | build, \
+        "firmwareVersion %r, CTAPHID_INIT %d.%d.%d" % (
+            i.firmware_version, major, minor, build)
 
 
 def t_transport(k, S):

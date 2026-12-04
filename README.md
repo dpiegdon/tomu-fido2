@@ -259,8 +259,9 @@ for hardware.
 
 The version is set in [version.mk](version.mk).  A key reports it in the USB
 product string (`FIDO2/U2F key (Tomu) v1.0.1`), in `bcdDevice`
-(major.minor) and in the version bytes of CTAPHID_INIT, which
-`fido2-token -I` prints.
+(major.minor), in the version bytes of CTAPHID_INIT and in getInfo's
+`firmwareVersion` as 0x00MMmmbb (0x10001 for 1.0.1); `fido2-token -I`
+prints the last two (`major`, `minor`, `build`; `fwversion`).
 
 A release is one commit that sets the version and adds the image built
 from it to `dist/` (`make dist`); that commit gets the tag `v<version>`

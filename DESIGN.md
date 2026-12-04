@@ -330,6 +330,12 @@ without a directory are in `src/`.
   not reveal that number, but it is a fixed identifier of the key that
   every program on the computer can read, like the serial number of any
   USB device.  It does not change with a reset or a firmware update.
+* Firmware version (set in `version.mk`): in the USB product string,
+  in `bcdDevice` (major.minor), in the version bytes of CTAPHID_INIT,
+  and in getInfo's `firmwareVersion` as major << 16 | minor << 8 |
+  build (0x10001 for 1.0.1; `fido2-token -I` prints it as `fwversion`),
+  which grows with every release, as CTAP 2.1, 6.4 requires.  Of the
+  clients named here only libfido2 shows it; none acts on it.
 * CTAPHID channels do not separate programs from each other: every
   program with access to the key can use any channel and sees all
   responses.
@@ -709,7 +715,8 @@ after flashing.
   which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
   tokens 440 bytes; PIN protocol 2 664 bytes; returning credentials
   newest first 56 bytes; the rest of CTAP 2.1, `FIDO_2_1`, 656 bytes,
-  about half of it updateUserInformation; `makeCredUvNotRqd` 24 bytes).  The header's erase masks are
+  about half of it updateUserInformation; `makeCredUvNotRqd` 24 bytes,
+  `firmwareVersion` 8).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`

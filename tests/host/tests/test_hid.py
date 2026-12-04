@@ -27,13 +27,6 @@ from fido2.webauthn import (AuthenticatorData,
 from hidlink import HIDSIM, HidSim
 from util import *
 
-# The firmware version the simulator was built with (version.mk).
-import re
-VERSION = tuple(int(x) for x in re.search(
-    r"MAJOR = (\d).*MINOR = (\d).*BUILD = (\d)",
-    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
-                      "..", "version.mk")).read(), re.S).groups())
-
 pytestmark = pytest.mark.skipif(
     not os.path.exists(HIDSIM),
     reason="build/hidsim not built (u2f-hid.c without CTAPHID_CBOR?)")
@@ -143,6 +136,10 @@ def test_init_and_capabilities(sim):
                             "credentialMgmtPreview": True}
     assert "FIDO_2_1_PRE" in info.versions and "FIDO_2_1" in info.versions
     assert info.max_msg_size == 1024 and info.pin_uv_protocols == [2, 1]
+    # firmwareVersion: the version CTAPHID_INIT reports, as 0x00MMmmbb
+    assert info.firmware_version == FW_VERSION
+    major, minor, build = dev.device_version
+    assert info.firmware_version == major << 16 | minor << 8 | build
 
 
 def test_ping_large(sim):

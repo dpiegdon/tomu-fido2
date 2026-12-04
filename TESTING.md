@@ -128,7 +128,9 @@ The key is empty and has no PIN after `hwtest.py`.
   `hmac-secret`; options `rk`, `up`, `credMgmt`, `noclientPin`,
   `pinUvAuthToken`, `makeCredUvNotRqd`, `credentialMgmtPreview`; PIN
   protocols `2, 1`;
-  algorithms `es256`, `eddsa`; minpinlen 4; 8 PIN retries.
+  algorithms `es256`, `eddsa`; minpinlen 4; 8 PIN retries; the
+  firmware version as `major: 0x01, minor: 0x00, build: 0x01` and
+  `fwversion: 0x10001` (for 1.0.1).
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):
   `fido2-token -L -r <device>` lists the relying parties,

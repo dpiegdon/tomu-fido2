@@ -91,7 +91,7 @@ def test_watchdog_is_kept_and_fed():
     assert ".word\t0x00000b01" in out
 
 
-def test_product_string_carries_the_version():
+def test_image_carries_the_version():
     ver = re.search(r"MAJOR = (\d).*MINOR = (\d).*BUILD = (\d)",
                     open(os.path.join(ROOT, "version.mk")).read(),
                     re.S).groups()
@@ -101,3 +101,6 @@ def test_product_string_carries_the_version():
     # bcdDevice in the device descriptor, after idVendor and idProduct.
     assert bytes([0x83, 0x04, 0xab, 0xcd, int(ver[1]) << 4, int(ver[0])]) \
         in image
+    # getInfo's firmwareVersion, the last member (0x0e), a 32-bit
+    # unsigned integer 0x00MMmmbb, after minPINLength 4.
+    assert bytes([0x0d, 0x04, 0x0e, 0x1a, 0] + [int(v) for v in ver]) in image

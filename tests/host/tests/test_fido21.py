@@ -66,15 +66,23 @@ def test_get_info(dev):
     # minPINLength (0x0d): present when clientPIN is supported, in code
     # points, at least 4 (6.4, 6.5.1)
     assert r[13] == 4
+    # firmwareVersion (0x0e): version.mk's major.minor.build as
+    # 0x00MMmmbb, which grows with every release ("MUST increase")
+    assert r[14] == FW_VERSION == \
+        VERSION[0] * 0x10000 + VERSION[1] * 0x100 + VERSION[2]
+    assert 0 < r[14] < 0x0a0000
+    # the members in canonical order (8: integer keys ascending)
+    assert list(r) == [1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 14]
     # python-fido2's view
     info = Ctap2(DirectDevice(dev)).info
     assert "FIDO_2_1" in info.versions and info.min_pin_length == 4
+    assert info.firmware_version == FW_VERSION
     assert CredentialManagement.is_update_supported(info)
     with_pin(dev)
     st, r = dev.cbor(INFO)
     assert r[4]["clientPin"] is True and r[4]["credMgmt"] is True
     assert r[4]["makeCredUvNotRqd"] is True
-    assert r[13] == 4 and "FIDO_2_1" in r[1]
+    assert r[13] == 4 and "FIDO_2_1" in r[1] and r[14] == FW_VERSION
 
 
 def test_unknown_commands(dev):

@@ -3,8 +3,10 @@
 #
 # The version of the tomu-fido2 firmware, set here and nowhere else.  A key
 # reports it in the USB product string ("FIDO2/U2F key (Tomu) v1.0.1"), in
-# bcdDevice (major.minor) and in the version bytes of CTAPHID_INIT; the
-# release images are named after it.  Each number must be 0 to 9.
+# bcdDevice (major.minor), in the version bytes of CTAPHID_INIT and in
+# getInfo's firmwareVersion (0x00MMmmbb: 0x10001 for 1.0.1, which must grow
+# with every release); the release images are named after it.  Each number
+# must be 0 to 9.
 
 VERSION_MAJOR = 1
 VERSION_MINOR = 0

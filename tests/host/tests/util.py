@@ -4,6 +4,7 @@
 """Request builders and independent verification helpers."""
 import hashlib
 import os
+import re
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -60,6 +61,15 @@ P_MC, P_GA, P_CM, P_BE, P_LBW, P_ACFG = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
 ES256 = {"type": "public-key", "alg": -7}
 EDDSA = {"type": "public-key", "alg": -8}
+
+
+# The firmware version the firmware under test was built with
+# (version.mk): (major, minor, build), and as getInfo's firmwareVersion.
+VERSION = tuple(int(x) for x in re.search(
+    r"MAJOR = (\d).*MINOR = (\d).*BUILD = (\d)",
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                      "..", "version.mk")).read(), re.S).groups())
+FW_VERSION = VERSION[0] << 16 | VERSION[1] << 8 | VERSION[2]
 
 
 def h(s):
