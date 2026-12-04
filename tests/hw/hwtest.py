@@ -110,6 +110,19 @@ class RealEnv:
         return [d for d in list_descriptors()
                 if d.vid == VID and d.pid == PID]
 
+    def _settled(self, there, secs):
+        """Wait until the key has been there (or gone, with THERE false)
+        for SECS without a break: a plug makes and breaks contact a few
+        times on its way in or out, and the key appears and disappears
+        with it."""
+        since = None
+        while since is None or time.monotonic() - since < secs:
+            if bool(self._present()) != there:
+                since = None
+            elif since is None:
+                since = time.monotonic()
+            time.sleep(0.1)
+
     def _find(self):
         """The keys which can be opened right now."""
         devs = []
@@ -136,7 +149,7 @@ class RealEnv:
         while True:
             if len(self._present()) == 1:
                 time.sleep(0.5)         # let udev set the permissions
-                devs = self._find()
+                devs = self._find() if len(self._present()) == 1 else []
                 if len(devs) == 1:
                     # It started anew: the reset window is open again.
                     self.power_up = time.monotonic()
@@ -153,13 +166,10 @@ class RealEnv:
     def replug(self, why):
         self.pause()
         prompt("UNPLUG the key now  (%s)" % why)
-        while self._present():
-            time.sleep(0.2)
+        self._settled(False, 0.5)
         prompt("PLUG it back in")
-        while not self._present():
-            time.sleep(0.2)
+        self._settled(True, 1.0)
         self.power_up = time.monotonic()
-        time.sleep(0.5)                 # let udev set the permissions
         say("    ok, key is back")
 
     def no_touch(self):
@@ -264,12 +274,23 @@ class Key:
             "the key\n        forgets at power-up may fail.")
 
     def replug(self, why):
-        self.env.replug(why)
         try:
             self.dev.close()
         except Exception:
             pass
-        self.connect(again=True)        # waits until the key can be opened
+        self.env.replug(why)
+        # Waits until the key can be opened.  One that went away again
+        # while being opened is waited for once more.
+        for last in (False, False, True):
+            try:
+                self.connect(again=True)
+                break
+            except KeyGone:
+                raise
+            except Exception:
+                if last:
+                    raise
+                time.sleep(0.5)
 
     def ka(self, what, led="green LED blinks"):
         """Keepalive callback: ask for a touch when the key waits for one.
