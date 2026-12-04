@@ -43,7 +43,7 @@ def test_get_info(dev):
     # pinUvAuthToken: getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1)
     assert r[4] == {"rk": True, "up": True, "clientPin": False,
                     "pinUvAuthToken": True, "credMgmt": True,
-                    "credentialMgmtPreview": True}
+                    "makeCredUvNotRqd": True, "credentialMgmtPreview": True}
     assert r[5] == 1024
     # pinUvAuthProtocols, preferred first
     assert r[6] == [2, 1]
@@ -678,8 +678,11 @@ def test_mismatch_regenerates_key_agreement(dev, proto):
 
 def test_pin_required_and_uv(dev, proto):
     assert set_pin(dev, "1234") == OK
-    st, _, _ = make(dev)
+    # a discoverable credential needs the PIN, a non-discoverable one not
+    # (makeCredUvNotRqd: test_fido21.py::test_make_cred_uv_not_rqd)
+    st, _, _ = make(dev, rk=True)
     assert st == PIN_REQUIRED
+    make_ok(dev)
     tok = Pin(dev, "1234")
     cdh = rand()
     cid, pub, _ = make_ok(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh),

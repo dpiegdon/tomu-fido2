@@ -138,9 +138,9 @@ def test_up_false(dev):
     assert ga(dev, [c1], up=False, ext=ext)[0] == UNSUPPORTED_OPTION
     assert dev.state()["upcalls"] == w0, "asked for a touch"
     # Once a PIN is set: no discovery without it (OpenSSH then gets
-    # NO_CREDENTIALS, makeCredential answers PIN_REQUIRED, and ssh-keygen
-    # asks for the PIN and starts over).  Without a touch a pinAuth
-    # verifies nobody (it could be replayed), so nothing either.
+    # NO_CREDENTIALS, a resident makeCredential answers PIN_REQUIRED,
+    # and ssh-keygen asks for the PIN and starts over).  Without a touch
+    # a pinAuth verifies nobody (it could be replayed), so nothing either.
     dev.touch(TOUCH)
     assert set_pin(dev, PIN) == OK
     dev.touch(TIMEOUT)

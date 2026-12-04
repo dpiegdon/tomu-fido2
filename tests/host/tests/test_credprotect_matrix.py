@@ -123,12 +123,17 @@ def test_matrix(dev, pinstate):
         if give:
             p[8], p[9] = pin_auth(tok, p[1]), 1
         st, r = dev.cbor(MC, p)
-        if pinstate == "set":
-            exp = PIN_REQUIRED
-        else:
-            exp = CREDENTIAL_EXCLUDED if allow_ok(level, give) else OK
+        # A PIN set but not given: the non-discoverable credential is made
+        # without UV (makeCredUvNotRqd), so level 3 does not exclude.
+        exp = CREDENTIAL_EXCLUDED if allow_ok(level, give) else OK
         if st != exp:
             problems.append(("exclude", rk, level, hex(st), hex(exp)))
+        if pinstate == "set":
+            # a discoverable one still needs the PIN, before the list
+            st, r = dev.cbor(MC, mc_params(rp=RP, user=b"new", rk=True,
+                                           exclude=[cid]))
+            if st != PIN_REQUIRED:
+                problems.append(("exclude rk", rk, level, hex(st)))
     for p in problems:
         print(p)
     assert not problems

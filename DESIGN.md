@@ -127,10 +127,32 @@ without a directory are in `src/`.
   request with `"uv": true` is refused with CTAP2_ERR_INVALID_OPTION
   unless it carries a pinUvAuthParam, which takes precedence.  Use a
   PIN.
-* Once a PIN is set, it is required to make credentials and to use
-  discoverable credentials (allowList-less GetAssertion; the latter is
-  a deviation, see [Deviations](#deviations-from-ctap-21)).  User name
-  and display name are returned only after PIN verification.
+* Once a PIN is set, it is required to make discoverable credentials and
+  to use them (allowList-less GetAssertion; the latter is a deviation,
+  see [Deviations](#deviations-from-ctap-21)).  User name and display
+  name are returned only after PIN verification.
+* Non-discoverable credentials are made without the PIN, also once one
+  is set: getInfo announces `makeCredUvNotRqd` (CTAP 2.1, 6.4), and a
+  makeCredential without `"rk": true` and without a pinUvAuthParam
+  proceeds with a touch and gets no UV flag (6.1.2 steps 7 and 11), as
+  a U2F registration does.  Extensions are processed as always: a
+  credential made so with credProtect 3 needs the PIN for every use,
+  one with hmac-secret yields the "no user verification" secret without
+  the PIN and the other one with it, and a credProtect 3 credential in
+  the excludeList does not exclude.  A pinUvAuthParam that is present
+  is verified as before (UV flag; invalid: CTAP2_ERR_PIN_AUTH_INVALID),
+  and `"rk": true` without one is CTAP2_ERR_PUAT_REQUIRED (the code
+  CTAP 2.0 called CTAP2_ERR_PIN_REQUIRED).  What clients make of it:
+  Chromium, for a site that asks for user verification "discouraged",
+  makes such a credential over CTAP2 without asking for the PIN (before,
+  it registered over U2F; with hmac-secret or prf it asks for the PIN);
+  Firefox and python-fido2 do so for "discouraged" without a passkey
+  (python-fido2 1.x also when the site states no preference, and with
+  `residentKey` "required" or "preferred" then sends `"rk": true`
+  without the PIN and fails); `ssh-keygen` without `-O resident`
+  no longer asks for the PIN, also with `-O verify-required`, whose
+  every use still asks for it; libfido2 itself ignores the option (it
+  sends no pinUvAuthParam unless it is given a PIN).
 * Stored user name is truncated to 48 bytes, displayName to 36 bytes,
   never inside a character; user ID up to 64 bytes.  Names that are not
   valid UTF-8 or contain control characters (C0, DEL) are not stored.  A
@@ -432,8 +454,8 @@ These make the key stricter than CTAP 2.1, on purpose; they stay.
     `forcePINChange`), authenticatorLargeBlobs (0x0c) and
     the largeBlobKey extension, authenticatorBioEnrollment (0x09, 0x40),
     the credBlob and minPinLength extensions, the options `uvAcfg`,
-    `uvBioEnroll`, `makeCredUvNotRqd`, `noMcGaPermissionsWithClientPin`
-    and `ep`, and the CTAPHID_LOCK command.  The permissions `be`,
+    `uvBioEnroll`, `noMcGaPermissionsWithClientPin` and `ep`, and the
+    CTAPHID_LOCK command.  The permissions `be`,
     `lbw` and `acfg` are refused (CTAP2_ERR_UNAUTHORIZED_PERMISSION) and
     an enterpriseAttestation parameter is CTAP1_ERR_INVALID_PARAMETER,
     as 6.5.5.7.2 and 6.1.2 step 9 require of a key without them.
@@ -552,7 +574,12 @@ you rely on it.
   touch, gets a signature without the UP flag over data it chooses from
   each of them (for a passkey also its user ID; each signature advances
   the global counter).  hmac-secret can be used with a touch and without
-  the PIN, and then yields the "no user verification" secret.
+  the PIN, and then yields the "no user verification" secret.  Nor does
+  the PIN stop registrations: a program that gets a touch can make a
+  non-discoverable credential without it (`makeCredUvNotRqd`, see
+  "Behaviour"), as it always could over U2F.  It gets no UV flag, and
+  nothing about the other credentials; passkeys (discoverable
+  credentials) still need the PIN.
 * **A request seen can be repeated, within limits.**  A pinAuth is a
   MAC over fixed contents (neither PIN protocol has a nonce), so a program
   that sees another program's request (every program can, see
@@ -682,7 +709,7 @@ after flashing.
   which 1 KiB table; the rest in CTAP2 and the store; the CTAP 2.1 PIN
   tokens 440 bytes; PIN protocol 2 664 bytes; returning credentials
   newest first 56 bytes; the rest of CTAP 2.1, `FIDO_2_1`, 656 bytes,
-  about half of it updateUserInformation).  The header's erase masks are
+  about half of it updateUserInformation; `makeCredUvNotRqd` 24 bytes).  The header's erase masks are
   zero: toboot-strict 3.0 ignores them (it erases pages 8 to 63 anyway).
   The image (`src/build/tomu-fido2.bin`, 56 KiB) runs to the end of the
   flash and contains the storage pages as 0xFF, so that `inject_key.py`

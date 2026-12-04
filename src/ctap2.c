@@ -135,12 +135,14 @@ static const char info_a[] =
   "\x03\x50"
   "\x94\x15\x16\xfd\x44\xfe\xda\x7a\xa5\xcd\x1a\x1c\x73\xbe\x58\xda"
   /* options, in canonical order: shorter keys first */
-  "\x04\xa6\x62" "rk" "\xf5\x62" "up" "\xf5"
+  "\x04\xa7\x62" "rk" "\xf5\x62" "up" "\xf5"
   "\x68" "credMgmt" "\xf5"     /* authenticatorCredentialManagement */
   "\x69" "clientPin";
 static const char info_b[] =
   /* clientPIN getPinUvAuthTokenUsingPinWithPermissions */
   "\x6e" "pinUvAuthToken" "\xf5"
+  /* non-discoverable credentials without the PIN (make_credential ()) */
+  "\x70" "makeCredUvNotRqd" "\xf5"
   /* the prototype of credential management, command 0x41 */
   "\x75" "credentialMgmtPreview" "\xf5"
   "\x05\x19\x04\x00"            /* maxMsgSize: CTAP2_MAX_MSG_SIZE */
@@ -1346,8 +1348,12 @@ make_credential (const struct req *r, struct cbw *w)
      false), and never without a touch. */
   if ((r->flags & (F_UV | F_PIN_AUTH)) == F_UV || !(r->flags & F_UP))
     return CTAP2_ERR_INVALID_OPTION;
-  /* Step 7 */
-  if (st.pin_set && !(r->flags & F_PIN_AUTH))
+  /* Step 7, with makeCredUvNotRqd: only a discoverable credential needs
+     the PIN ("uv" is false here).  A non-discoverable one without a
+     pinUvAuthParam skips step 11 ("rk" and "uv" options are both set to
+     false or omitted ... the pinUvAuthParam parameter is not present.
+     Then go to Step 12.") and gets no UV flag, as over U2F. */
+  if (st.pin_set && (r->flags & (F_PIN_AUTH | F_RK)) == F_RK)
     return CTAP2_ERR_PIN_REQUIRED;
   /* Step 9: no enterprise attestation. */
   if (r->flags & F_EP)

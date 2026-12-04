@@ -150,6 +150,11 @@ fido2-token -C /dev/hidraw5     # change it
 PINs in a row block the PIN until the key is replugged, eight in total
 block it for good; only a reset (which wipes the key) helps then.
 
+With a PIN set, storing a passkey needs it; a registration that stores
+nothing on the key (a site that does not ask for user verification,
+`ssh-keygen` without `-O resident`) needs only a touch, as over U2F
+(CTAP 2.1's `makeCredUvNotRqd`), and gets no user verification.
+
 Once the PIN is entered, the program gets a token for it as in CTAP 2.1:
 for one site, for the kind of request it asked for, and only until the
 first request with a touch, the next token, or 10 minutes have passed.
@@ -192,6 +197,9 @@ Options (they can be combined):
   asking; give each its own name with `-O user=NAME`.
 * `-O verify-required` makes every use of the key ask for the PIN in
   addition to the touch.  It needs a PIN on the key.
+
+`ssh-keygen` asks for the PIN when it makes a key only with `-O
+resident`.
 
 Stored SSH keys and passkeys are listed with `fido2-token -L -r
 /dev/hidraw5` (the sites; SSH keys are under `ssh:`) and `fido2-token

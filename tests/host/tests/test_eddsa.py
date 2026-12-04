@@ -208,8 +208,15 @@ def test_resident_replaces_other_algorithm(dev):
 
 def test_with_pin(dev):
     tok = with_pin(dev)
-    st, _ = dev.cbor(MC, mc_params(params=[EDDSA]))
+    st, _ = dev.cbor(MC, mc_params(params=[EDDSA], rk=True))
     assert st == PIN_REQUIRED
+    # non-discoverable: without the PIN (makeCredUvNotRqd), no UV flag
+    p = mc_params(params=[EDDSA])
+    st, r = dev.cbor(MC, p)
+    assert st == OK
+    cid0, pub0, _ = check_mc(r, "example.com", p[1], UP | AT, alg=-8)
+    st, r, cdh = ga(dev, [cid0])
+    check_ga(r, "example.com", cdh, pub0, UP)
     cid, pub, _ = make(dev, rk=True, tok=tok, user=b"pinned")
     cid2, pub2, _ = make(dev, tok=tok)
     # discovery needs the PIN

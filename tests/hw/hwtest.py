@@ -438,6 +438,7 @@ def t_info(k, S):
     # CTAP 2.1: credential management 0x0a, minimum PIN length 4
     assert "FIDO_2_1" in i.versions, i.versions
     assert i.options.get("credMgmt") is True
+    assert i.options.get("makeCredUvNotRqd") is True
     assert k.ctap.send_cbor(Ctap2.CMD.GET_INFO).get(0x0D) == 4, \
         "minPINLength"
     assert "hmac-secret" in i.extensions and "credProtect" in i.extensions
@@ -642,12 +643,29 @@ def t_pin_set(k, S):
     S["token"] = k.pin.get_pin_token(PIN1)
     assert k.retries() == 8
 
-    # With a PIN set: no registration and no passkey lookup without it.
+    # With a PIN set: no passkey registration and no passkey lookup
+    # without it.
     expect_error(E_PIN_REQUIRED, k.ctap.make_credential, rand(), {"id": RP},
-                 {"id": b"nopin"}, ES256)
+                 {"id": b"nopin"}, ES256, options={"rk": True})
     expect_error(E_NO_CREDENTIALS, k.ctap.get_assertion, RP, rand())
     expect_error(E_PIN_AUTH_INVALID, k.ctap.get_assertion, RP, rand(),
                  pin_uv_param=rand(16), pin_uv_protocol=1)
+    # A non-discoverable credential needs no PIN (makeCredUvNotRqd): the
+    # request goes on to wait for the touch, and is cancelled there.
+    k.env.no_touch()
+    try:
+        ev = threading.Event()
+        seen = []
+
+        def ka(status):
+            seen.append(status)
+            if status == 2:
+                ev.set()
+        expect_error(E_CANCEL, k.ctap.make_credential, rand(), {"id": RP},
+                     {"id": b"nopin"}, ES256, event=ev, on_keepalive=ka)
+        assert 2 in seen, "no 'touch needed' keepalive seen"
+    finally:
+        k.env.done_no_touch()
 
 
 def t_pin_use(k, S):
@@ -936,7 +954,8 @@ STEPS = [
     ("cancel while waiting for touch", t_cancel),
     ("authenticatorSelection: touch, cancel", t_selection),
     ("passkeys: two accounts, hmac-secret", t_resident_hmac),
-    ("PIN: set (with a touch), wrong PIN counted, PIN required", t_pin_set),
+    ("PIN: set (with a touch), wrong PIN counted, required for passkeys",
+     t_pin_set),
     ("PIN: verified login, names, separate secret", t_pin_use),
     ("PIN token: one site, used up by a touch", t_pin_token),
     ("PIN protocol 2: token, login with hmac-secret, list", t_pin_protocol2),

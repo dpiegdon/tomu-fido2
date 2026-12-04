@@ -126,7 +126,8 @@ The key is empty and has no PIN after `hwtest.py`.
 * `fido2-token -L`, then `fido2-token -I <device>`: versions `U2F_V2`,
   `FIDO_2_0`, `FIDO_2_1_PRE`, `FIDO_2_1`; extensions `credProtect`,
   `hmac-secret`; options `rk`, `up`, `credMgmt`, `noclientPin`,
-  `pinUvAuthToken`, `credentialMgmtPreview`; PIN protocols `2, 1`;
+  `pinUvAuthToken`, `makeCredUvNotRqd`, `credentialMgmtPreview`; PIN
+  protocols `2, 1`;
   algorithms `es256`, `eddsa`; minpinlen 4; 8 PIN retries.
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):
@@ -153,6 +154,8 @@ The key is empty and has no PIN after `hwtest.py`.
     blink), then `ssh-keygen -t ecdsa-sk -O resident -O verify-required
     -O user=vr -f /tmp/tomu_vr`: asks for the PIN, one touch.  Signing
     with `/tmp/tomu_vr` asks for the PIN as well.
+  * `ssh-keygen -t ecdsa-sk -f /tmp/tomu_plain` (not resident): does
+    not ask for the PIN, one touch; signing with it does not ask either.
   * `ssh-keygen -t ecdsa-sk -O resident -f /tmp/tomu_rk2`: asks for the
     PIN; it does not ask "Overwrite?" (its lookup without a touch finds
     nothing, see the firmware README) but replaces the first key.
@@ -170,7 +173,9 @@ The key is empty and has no PIN after `hwtest.py`.
     `fido2-token -L -k ssh: <device>` shows it as `eddsa`.
 * Browser: register and sign in at <https://webauthn.io>; once without a
   PIN, once after `fido2-token -S <device>` with user verification
-  "required".
+  "required", and once more with user verification "discouraged" and
+  no discoverable credential: Chrome then registers without asking for
+  the PIN, green LED (before, it used U2F: red LED).
 
 ## What to report when something fails
 

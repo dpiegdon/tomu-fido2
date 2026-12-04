@@ -50,6 +50,14 @@ def test_get_info(dev):
     assert o["credMgmt"] is True and o["credentialMgmtPreview"] is True
     assert o["pinUvAuthToken"] is True and o["clientPin"] is False
     assert o["rk"] is True and o["up"] is True
+    # makeCredUvNotRqd: "Authenticators SHOULD include this option with
+    # the value true" (6.4; test_make_cred_uv_not_rqd)
+    assert o["makeCredUvNotRqd"] is True
+    # in canonical order (8: shorter keys first, then bytewise), which
+    # the decoded map keeps
+    assert list(o) == ["rk", "up", "credMgmt", "clientPin",
+                       "pinUvAuthToken", "makeCredUvNotRqd",
+                       "credentialMgmtPreview"]
     # no built-in user verification, no enterprise attestation: the
     # options that would announce them are absent (6.4 option table)
     for absent in ("uv", "ep", "bioEnroll", "userVerificationMgmtPreview",
@@ -65,6 +73,7 @@ def test_get_info(dev):
     with_pin(dev)
     st, r = dev.cbor(INFO)
     assert r[4]["clientPin"] is True and r[4]["credMgmt"] is True
+    assert r[4]["makeCredUvNotRqd"] is True
     assert r[13] == 4 and "FIDO_2_1" in r[1]
 
 
@@ -478,6 +487,130 @@ def test_exclude_list_timeout(dev):
     dev.touch(CANCEL)
     assert mc(dev, exclude=[cid]) == KEEPALIVE_CANCEL
     dev.touch(TOUCH)
+
+
+def hs_out(d, cid, tok=None):
+    """getAssertion of CID with hmac-secret (one salt, fixed): (flags,
+    output)."""
+    ext, dec = hmac_ext(d, [b"\x5a" * 32])
+    cdh = rand()
+    st, r = d.cbor(GA, ga_params(allow=[cid], cdh=cdh, ext=ext,
+                                 pin_auth=tok and pin_auth(tok, cdh)))
+    assert st == OK, hex(st)
+    ad = AuthenticatorData(r[2])
+    return ad.flags, dec(ad.extensions["hmac-secret"])
+
+
+def test_make_cred_uv_not_rqd(dev, proto):
+    """makeCredUvNotRqd (6.4: "the authenticator allows creation of
+    non-discoverable credentials without requiring any form of user
+    verification").  With a PIN set, 6.1.2 step 7 refuses only a
+    discoverable credential without it ("The "rk" option is present and
+    set to true" ... CTAP2_ERR_PUAT_REQUIRED), and step 11 is skipped when
+    ""rk" and "uv" options are both set to false or omitted" and "the
+    pinUvAuthParam parameter is not present" ("Step 4 has already ensured
+    that the "uv" bit is false").  A pinUvAuthParam that is present is
+    verified as before.  Extensions are processed as always (step 15):
+    credProtect is kept with the credential, which is then used as its
+    level says (level 3 only with the PIN), and hmac-secret gives the
+    secret without UV, or with UV after the PIN."""
+    with_pin(dev)
+    before = upcalls(dev)
+    # discoverable: still the PIN, before any touch (step 7)
+    for opts in ({"rk": True}, {"rk": True, "uv": False},
+                 {"rk": True, "up": True}):
+        p = mc_params()
+        p[7] = opts
+        assert dev.cbor(MC, p)[0] == PUAT_REQUIRED, opts
+    # "uv" true: no built-in user verification (step 5), as before
+    assert mc(dev, uv=True) == INVALID_OPTION
+    assert mc(dev, uv=True, rk=False) == INVALID_OPTION
+    assert upcalls(dev) == before
+    # non-discoverable, without a pinUvAuthParam: made with a touch, UP
+    # without UV; "rk" and "uv" false or omitted, both algorithms
+    for alg in (-7, -8):
+        for opts in (None, {"rk": False}, {"uv": False},
+                     {"rk": False, "uv": False, "up": True}):
+            p = mc_params(params=[{"type": "public-key", "alg": alg}])
+            if opts:
+                p[7] = opts
+            n = upcalls(dev)
+            st, r = dev.cbor(MC, p)
+            assert st == OK, (alg, opts, hex(st))
+            assert upcalls(dev) == n + 1
+            cid, pub, _ = check_mc(r, "example.com", p[1], UP | AT, alg=alg)
+            # usable by its ID, with and without the PIN (credProtect 1)
+            cdh = rand()
+            st, r = dev.cbor(GA, ga_params(allow=[cid], cdh=cdh))
+            check_ga(r, "example.com", cdh, pub, UP)
+            cdh = rand()
+            st, r = dev.cbor(GA, ga_params(allow=[cid], cdh=cdh,
+                                           pin_auth=pin_auth(Pin(dev, PIN),
+                                                             cdh)))
+            check_ga(r, "example.com", cdh, pub, UP | UV)
+    assert dev.rk_valid() == []
+    # credProtect and hmac-secret: the extension outputs as always
+    for alg in (-7, -8):
+        for prot in (None, 1, 2, 3):
+            for hs in (False, True):
+                cid, pub = make_rk(dev, rk=False, prot=prot, hmac=hs,
+                                   alg=alg)
+                # by ID without the PIN: levels 1 and 2 (12.1), not 3
+                st, r = dev.cbor(GA, ga_params(allow=[cid]))
+                assert st == (NO_CREDENTIALS if prot == 3 else OK), \
+                    (alg, prot, hs)
+                # with the PIN: every level, with UV
+                cdh = rand()
+                st, r = dev.cbor(GA, ga_params(
+                    allow=[cid], cdh=cdh, pin_auth=pin_auth(Pin(dev, PIN),
+                                                            cdh)))
+                assert st == OK
+                check_ga(r, "example.com", cdh, pub, UP | UV)
+                if hs:
+                    f1, s1 = hs_out(dev, cid, Pin(dev, PIN))
+                    assert f1 == UP | UV | ED and len(s1) == 32
+                    if prot != 3:
+                        f0, s0 = hs_out(dev, cid)
+                        assert f0 == UP | ED and len(s0) == 32
+                        assert s0 != s1     # the secret without UV
+    # excludeList (step 12): without UV a level 3 credential is "removed
+    # from the excludeList", the others exclude
+    c3, _ = make_rk(dev, rk=False, prot=3)
+    c2, _ = make_rk(dev, rk=False, prot=2)
+    assert mc(dev, exclude=[c3]) == OK
+    assert mc(dev, exclude=[c2]) == CREDENTIAL_EXCLUDED
+    cdh = rand()
+    assert mc(dev, cdh=cdh, exclude=[c3],
+              pin_auth=pin_auth(Pin(dev, PIN), cdh)) == CREDENTIAL_EXCLUDED
+    # a pinUvAuthParam that is present is verified (step 11.1): valid,
+    # UV; invalid, an error without a touch; a token without mc refused
+    p = mc_params()
+    p[8], p[9] = pin_auth(Pin(dev, PIN), p[1]), PP.VERSION
+    st, r = dev.cbor(MC, p)
+    assert st == OK
+    check_mc(r, "example.com", p[1], UP | UV | AT)
+    n = upcalls(dev)
+    assert mc(dev, pin_auth=rand(PP.MAC_LEN)) == PIN_AUTH_INVALID
+    assert mc(dev, rk=False, pin_auth=rand(PP.MAC_LEN)) == PIN_AUTH_INVALID
+    tok = get_token(dev, PIN, P_GA)[1]
+    cdh = rand()
+    assert mc(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh)) == PIN_AUTH_INVALID
+    assert upcalls(dev) == n
+    assert retries(dev) == 8
+    # the touch uses the token up (step 14.4), also when it was not used
+    tok = get_token(dev, PIN, P_MC | P_GA)[1]
+    assert mc(dev) == OK
+    cdh = rand()
+    assert mc(dev, cdh=cdh, pin_auth=pin_auth(tok, cdh)) == PIN_AUTH_INVALID
+    assert dev.rk_valid() == []
+
+
+def test_make_cred_uv_not_rqd_without_pin(dev):
+    """Without a PIN nothing changes: both kinds are made without UV."""
+    cid, _ = make_rk(dev, rk=False)
+    make_rk(dev, uid=b"disc")
+    assert len(dev.rk_valid()) == 1
+    assert dev.cbor(INFO)[1][4]["makeCredUvNotRqd"] is True
 
 
 # ---------------------------------------------------------------------------

@@ -135,6 +135,25 @@ def test_resident_key_without_pin(env):
     assert not env.sign(k4, pin="9999")
 
 
+def test_plain_keys_with_pin(env):
+    """makeCredUvNotRqd: on a key with a PIN, ssh-keygen first tries
+    without one and asks only after PIN_REQUIRED, so a key that is
+    neither resident nor verify-required is made with a touch alone, and
+    signs without the PIN.  A verify-required one (credProtect 3, not
+    resident) is made the same way, and every use asks for the PIN."""
+    ClientPin(env.ctap()).set_pin(PIN)
+    for kind in ("ecdsa-sk", "ed25519-sk"):
+        r, k = env.keygen("k-" + kind, kind=kind)
+        assert r.returncode == 0, r.stderr
+        assert r.prompts == "", "asked for a PIN"
+        assert env.sign(k, pin="9999")      # a PIN is never asked for
+    r, k2 = env.keygen("k2", "-O", "verify-required")
+    assert r.returncode == 0, r.stderr
+    assert r.prompts == "", "asked for a PIN"
+    assert not env.sign(k2, pin="9999")
+    assert env.sign(k2)
+
+
 def test_resident_keys_with_pin(env):
     ClientPin(env.ctap()).set_pin(PIN)
     # no PIN given: the lookup finds nothing (PIN set: no discovery),

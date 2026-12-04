@@ -110,6 +110,16 @@
     pinUvAuthProtocol is checked.
   Costs 656 bytes of flash (about 1 KiB is left), no RAM; the deepest
   stack path is unchanged.
+- With a PIN set, a non-discoverable credential is made without it:
+  getInfo announces `makeCredUvNotRqd` (CTAP 2.1), and a makeCredential
+  without `"rk": true` and without a pinUvAuthParam is made with a touch
+  and without the UV flag, as a U2F registration is (it answered
+  CTAP2_ERR_PIN_REQUIRED).  Passkeys still need the PIN.  Chromium now
+  registers over CTAP2 instead of U2F when a site asks for no user
+  verification and no passkey, without asking for the PIN; Firefox and
+  python-fido2 no longer ask for it there either; `ssh-keygen` asks for
+  the PIN only for `-O resident` keys.  Costs 24 bytes of
+  flash, no RAM.
 
 ## 1.0.1
 

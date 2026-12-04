@@ -139,6 +139,7 @@ def test_init_and_capabilities(sim):
     # pinUvAuthToken: getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1)
     assert info.options == {"rk": True, "up": True, "clientPin": False,
                             "pinUvAuthToken": True, "credMgmt": True,
+                            "makeCredUvNotRqd": True,
                             "credentialMgmtPreview": True}
     assert "FIDO_2_1_PRE" in info.versions and "FIDO_2_1" in info.versions
     assert info.max_msg_size == 1024 and info.pin_uv_protocols == [2, 1]
@@ -578,6 +579,25 @@ def test_fido2_client_with_pin(sim):
     assert r.user_handle == b"pinned"
     assert sel.get_assertions()[0].user == {
         "id": b"pinned", "name": "alice", "displayName": "Alice"}
+    # makeCredUvNotRqd: "discouraged" makes a non-discoverable credential
+    # without asking for the PIN, and without UV
+    asked = ui.asked
+    res = c.make_credential(create_opts(uv="discouraged", algs=(-7,)))
+    ad, pub = verify_client_reg(res, -7)
+    assert ad.flags == UP | AT and ui.asked == asked
+    cid = ad.credential_data.credential_id
+    for uv, flags in (("discouraged", UP), ("required", UP | UV)):
+        sel = c.get_assertion(PublicKeyCredentialRequestOptions.from_dict({
+            "challenge": rand(), "rpId": RP, "userVerification": uv,
+            "allowCredentials": [{"type": "public-key", "id": cid}]}))
+        assert verify_client_assertion(sel.get_response(0), pub).flags == \
+            flags
+    # a discoverable one still with the PIN
+    asked = ui.asked
+    res = c.make_credential(create_opts(uv="discouraged", rk="required",
+                                        user=b"disc", algs=(-7,)))
+    ad, pub = verify_client_reg(res, -7)
+    assert ad.flags == UP | UV | AT and ui.asked == asked + 1
     # Wrong PIN through the client: PIN_INVALID surfaces, retries drop
     c2, _ = client(sim, "9999")
     from fido2.client import ClientError
