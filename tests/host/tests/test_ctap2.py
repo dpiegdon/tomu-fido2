@@ -36,19 +36,21 @@ def upcalls(d):
 def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
-    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8, 10}
-    assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE"]
+    assert set(r.keys()) == {1, 2, 3, 4, 5, 6, 7, 8, 10, 13}
+    assert r[1] == ["U2F_V2", "FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"]
     assert r[2] == ["credProtect", "hmac-secret"]
     assert isinstance(r[3], bytes) and len(r[3]) == 16
     # pinUvAuthToken: getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1)
     assert r[4] == {"rk": True, "up": True, "clientPin": False,
-                    "pinUvAuthToken": True, "credentialMgmtPreview": True}
+                    "pinUvAuthToken": True, "credMgmt": True,
+                    "credentialMgmtPreview": True}
     assert r[5] == 1024
     # pinUvAuthProtocols, preferred first
     assert r[6] == [2, 1]
     assert r[7] == 8 and r[8] == 64
     assert r[10] == [{"alg": -7, "type": "public-key"},
                      {"alg": -8, "type": "public-key"}]
+    assert r[13] == 4                   # minPINLength (more in test_fido21)
     # fido2 parses it in strict (canonical) mode
     info = Ctap2(DirectDevice(dev)).info
     assert info.options["clientPin"] is False
@@ -62,8 +64,8 @@ def test_get_info(dev):
 
 def test_unknown_command_and_empty(dev):
     assert dev.raw(b"") == bytes([INVALID_LENGTH])
-    # 0x0a is CTAP 2.1 credential management: only the 0x41 prototype
-    for cmd in (0, 3, 5, 9, 0x0a, 0x40, 0x42, 0xff):
+    # 0x0a (credential management) and 0x0b (selection): test_fido21.py
+    for cmd in (0, 3, 5, 9, 0x40, 0x42, 0xff):
         assert dev.raw(bytes([cmd])) == bytes([INVALID_COMMAND])
 
 
@@ -139,7 +141,7 @@ def test_make_credential_bad_fields(dev):
 
 def test_make_credential_uv_option(dev):
     st, _, _ = make(dev, uv=True)
-    assert st == UNSUPPORTED_OPTION
+    assert st == INVALID_OPTION        # CTAP 2.1, 6.1.2 step 5
     make_ok(dev, uv=False)
     make_ok(dev, rk=False)
 
@@ -162,15 +164,17 @@ def test_exclude_list(dev):
     assert upcalls(dev) == before + 1, "exclusion needs a touch first"
     # Not excluded: only foreign / garbage IDs
     make_ok(dev, exclude=[b"x", rand(64), c_other])
-    # Exclusion with no touch: timeout instead
+    # Exclusion with no touch: excluded all the same (CTAP 2.1, 6.1.2
+    # step 13: "regardless of whether ... the authenticator times out")
     dev.touch(TIMEOUT)
     st, _, _ = make(dev, exclude=[c1])
-    assert st == USER_ACTION_TIMEOUT
+    assert st == CREDENTIAL_EXCLUDED
 
 
 def test_make_credential_touch(dev):
     dev.touch(TIMEOUT)
-    assert make(dev, rk=True)[0] == USER_ACTION_TIMEOUT
+    # CTAP 2.1, 6.1.2 step 14
+    assert make(dev, rk=True)[0] == OPERATION_DENIED
     dev.touch(CANCEL)
     assert make(dev, rk=True)[0] == KEEPALIVE_CANCEL
     dev.touch(TOUCH)
@@ -237,7 +241,7 @@ def test_up_false(dev):
     assert upcalls(dev) == before
     check_ga(r, "example.com", cdh, p1, 0)
     st, r = dev.cbor(GA, ga_params(allow=[c1], up=True))
-    assert st == USER_ACTION_TIMEOUT
+    assert st == OPERATION_DENIED       # CTAP 2.1, 6.2.2 step 9
     dev.touch(CANCEL)
     assert dev.cbor(GA, ga_params(allow=[c1]))[0] == KEEPALIVE_CANCEL
 
@@ -245,7 +249,7 @@ def test_up_false(dev):
 def test_get_assertion_uv_option(dev):
     c1, _, _ = make_ok(dev)
     assert dev.cbor(GA, ga_params(allow=[c1], uv=True))[0] == \
-        UNSUPPORTED_OPTION
+        INVALID_OPTION                  # CTAP 2.1, 6.2.2 step 4
 
 
 def test_get_assertion_missing(dev):
@@ -354,7 +358,7 @@ def test_no_secret_without_touch(dev):
     # with "up": true the same request waits for the touch (and gets none)
     ext, _dec = hmac_ext(dev, [rand()])
     assert dev.cbor(GA, ga_params(allow=[cid], ext=ext))[0] == \
-        USER_ACTION_TIMEOUT
+        OPERATION_DENIED                # CTAP 2.1, 6.2.2 step 9
     # a plain silent signature for a known credential ID still works
     st, r = dev.cbor(GA, ga_params(allow=[cid], up=False))
     assert st == OK and AuthenticatorData_flags(r) == 0
@@ -631,9 +635,10 @@ def test_set_pin_bad_auth(dev, proto):
 
 
 def test_client_pin_params(dev):
-    assert dev.cbor(CPIN, {2: 1})[0] == MISSING_PARAMETER
-    assert dev.cbor(CPIN, {1: 3, 2: 1})[0] == INVALID_PARAMETER
-    assert dev.cbor(CPIN, {1: 0, 2: 1})[0] == INVALID_PARAMETER
+    assert dev.cbor(CPIN, {2: 1})[0] == OK      # getPINRetries (CTAP 2.1)
+    assert dev.cbor(CPIN, {2: 2})[0] == MISSING_PARAMETER
+    assert dev.cbor(CPIN, {1: 3, 2: 2})[0] == INVALID_PARAMETER
+    assert dev.cbor(CPIN, {1: 0, 2: 2})[0] == INVALID_PARAMETER
     assert dev.cbor(CPIN, {1: 1})[0] == MISSING_PARAMETER
     assert dev.cbor(CPIN, {1: 1, 2: 6})[0] != OK
     assert dev.cbor(CPIN, {1: 1, 2: 0xffff})[0] != OK
@@ -716,7 +721,7 @@ def test_pin_auth_zero_length(dev, proto):
     assert make(dev, pin_auth=b"")[0] == PIN_INVALID
     assert dev.cbor(GA, ga_params(pin_auth=b""))[0] == PIN_INVALID
     dev.touch(TIMEOUT)
-    assert make(dev, pin_auth=b"")[0] == USER_ACTION_TIMEOUT
+    assert make(dev, pin_auth=b"")[0] == OPERATION_DENIED   # 6.1.2 step 1
 
 
 def test_pin_hides_discoverable(dev, proto):

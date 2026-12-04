@@ -40,6 +40,9 @@ def setup_creds(sim, accounts):
     ctap = Ctap2(sim.device())
     ClientPin(ctap, PP).set_pin(PIN)
     pin = lambda: ClientPin(ctap, PP).get_pin_token(PIN)   # one per request
+    # for credential management (0x0a): a token with cm
+    cm_tok = lambda: ClientPin(ctap, PP).get_pin_token(
+        PIN, ClientPin.PERMISSION.CREDENTIAL_MGMT)
     made = {}
     for rp, user in accounts:
         cdh = rand()
@@ -49,7 +52,7 @@ def setup_creds(sim, accounts):
                                    pin_uv_param=pin_auth(pin, cdh),
                                    pin_uv_protocol=PP.VERSION)
         made[bytes(att.auth_data.credential_data.credential_id)] = (rp, user)
-    return ctap, pin(), made
+    return ctap, cm_tok(), made
 
 
 ACCOUNTS = [("example.com", b"alice"), ("example.com", b"bob"),
@@ -248,8 +251,8 @@ class Fido2Lib:
 @pytest.mark.skipif(LIBFIDO2 is None, reason="libfido2 not installed")
 def test_libfido2(sim):
     """What fido2-token -L, -L -r, -L -k and -D -i do: libfido2 picks
-    command 0x41 from "credentialMgmtPreview", gets its token with
-    getPinToken and computes the MACs itself."""
+    command 0x0a from "credMgmt", gets its token with the permission cm
+    and computes the MACs itself."""
     ctap, tok, made = setup_creds(sim, ACCOUNTS)
     lib = Fido2Lib(sim)
     try:
@@ -339,7 +342,8 @@ def test_u2f_honours_kinds_and_revocation(sim):
     for kh, want in ((plain, 0x6985), (plain2, 0x6985), (rk1, 0x6985),
                      (rk2, 0x6985), (uv, 0x6A80), (rk3, 0x6A80)):
         assert u2f_status(kh) == want, kh.hex()
-    cm = CredentialManagement(ctap, PP, tok())
+    cm = CredentialManagement(ctap, PP, ClientPin(ctap, PP).get_pin_token(
+        PIN, ClientPin.PERMISSION.CREDENTIAL_MGMT))
     cm.delete_cred(cred_desc(rk1))
     make(True, 1, b"t")                         # replaces rk2
     assert u2f_status(rk1) == 0x6A80

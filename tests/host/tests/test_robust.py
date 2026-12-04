@@ -188,7 +188,8 @@ def test_deep_nesting(dev, depth):
 def test_unknown_keys_extensions(dev):
     p = mc_params(ext={"credProtect": 3, "credBlob": b"x", "largeBlobKey": True,
                        "minPinLength": True, "zzz": {1: [2, {3: b""}]}})
-    for k in (0x0a, 0x0b, 0x0c, 0x20, 0x7f, 0x100, -5):
+    # (0x0a is enterpriseAttestation since CTAP 2.1: test_fido21.py)
+    for k in (0x0b, 0x0c, 0x20, 0x7f, 0x100, -5):
         p[k] = {"x": [1, b"2"]}
     p[6]["credProtect"] = 2
     st, r = dev.cbor(MC, p)

@@ -172,7 +172,8 @@ def test_resident_keys_with_pin(env):
     ctap = env.ctap()
     cp = ClientPin(ctap)            # as python-fido2 chooses: protocol 2
     assert cp.protocol.VERSION == 2
-    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(PIN))
+    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(
+        PIN, ClientPin.PERMISSION.CREDENTIAL_MGMT))
     (rp,) = cm.enumerate_rps()
     assert rp[3] == {"id": "ssh:"}
     creds = {c[6]["id"]: c for c in cm.enumerate_creds(rp[4])}
@@ -214,7 +215,8 @@ def test_ed25519_sk(env):
     ctap = env.ctap()
     cp = ClientPin(ctap)            # as python-fido2 chooses: protocol 2
     assert cp.protocol.VERSION == 2
-    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(PIN))
+    cm = CredentialManagement(ctap, cp.protocol, cp.get_pin_token(
+        PIN, ClientPin.PERMISSION.CREDENTIAL_MGMT))
     creds = {c[6]["id"]: c for c in cm.enumerate_creds(h("ssh:"))}
     ed = creds[b"ed".ljust(32, b"\0")]
     assert ed[8][3] == -8 and creds[b"ec".ljust(32, b"\0")][8][3] == -7

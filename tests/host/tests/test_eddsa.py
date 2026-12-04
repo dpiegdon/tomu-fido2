@@ -76,7 +76,6 @@ def flash_with_key(path, dk, rk_pages=4):
     ([ES256], -7),
     ([{"type": "public-key", "alg": -257}, EDDSA, ES256], -8),
     ([{"type": "foo", "alg": -8}, ES256, EDDSA], -7),
-    ([{"alg": -8}, {"type": "public-key"}, EDDSA], -8),
     ([{"type": "public-key", "alg": -8, "extra": 1}], -8),
 ])
 def test_first_supported_algorithm(dev, params, alg):
@@ -90,7 +89,6 @@ def test_first_supported_algorithm(dev, params, alg):
     [{"type": "public-key", "alg": -257}],
     [{"type": "public-key", "alg": -35}, {"type": "public-key", "alg": -36}],
     [{"type": "foo", "alg": -8}],
-    [{"alg": -8}],
     [],
 ])
 def test_unsupported_algorithm(dev, params):
@@ -317,7 +315,8 @@ def test_credman_mixed(dev):
         cid, pub, _ = make(dev, alg, rk=True, tok=tok, rp=rp,
                            user=b"u%d" % i, prot=1 + i % 3)
         made[cid] = (rp, alg, pub, 1 + i % 3)
-    cm = CredentialManagement(Ctap2(DirectDevice(dev)), PP, tok())
+    cm = CredentialManagement(Ctap2(DirectDevice(dev)), PP,
+                              Pin(dev, PIN, P_CM)())
     assert cm.get_metadata()[1] == 4
     rps = {r[3]["id"] for r in cm.enumerate_rps()}
     assert rps == {"a.example", "b.example", "c.example"}

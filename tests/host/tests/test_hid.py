@@ -138,9 +138,9 @@ def test_init_and_capabilities(sim):
     assert info.extensions == ["credProtect", "hmac-secret"]
     # pinUvAuthToken: getPinUvAuthTokenUsingPinWithPermissions (CTAP 2.1)
     assert info.options == {"rk": True, "up": True, "clientPin": False,
-                            "pinUvAuthToken": True,
+                            "pinUvAuthToken": True, "credMgmt": True,
                             "credentialMgmtPreview": True}
-    assert "FIDO_2_1_PRE" in info.versions
+    assert "FIDO_2_1_PRE" in info.versions and "FIDO_2_1" in info.versions
     assert info.max_msg_size == 1024 and info.pin_uv_protocols == [2, 1]
 
 
@@ -386,7 +386,7 @@ def test_touch_timeout(fastsim):
     t0 = time.time()
     with pytest.raises(CtapError) as e:
         Ctap2(dev).make_credential(rand(), {"id": RP}, {"id": b"u"}, [ES256])
-    assert e.value.code == USER_ACTION_TIMEOUT
+    assert e.value.code == OPERATION_DENIED     # CTAP 2.1, 6.1.2 step 14
     n = len([1 for c, s in fastsim.keepalives() if c == dev._channel_id])
     assert 290 <= n <= 310, n          # 300 polls of 100 ms = 30 s
     assert time.time() - t0 < 20

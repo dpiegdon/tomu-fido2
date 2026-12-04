@@ -10,6 +10,7 @@ timers, and the clients' flows that use one token for several requests
 import pytest
 from fido2 import cbor
 from fido2.client import Fido2Client, UserInteraction
+from fido2.ctap import CtapError
 from fido2.ctap2 import Ctap2
 from fido2.ctap2.credman import CredentialManagement
 from fido2.ctap2.pin import ClientPin
@@ -95,8 +96,8 @@ def test_get_info(dev):
     st, r = dev.cbor(INFO)
     assert st == OK
     assert r[4]["pinUvAuthToken"] is True
-    # CTAP 2.1 would also need credMgmt (0x0a)
-    assert "FIDO_2_1" not in r[1] and r[6] == [2, 1]
+    assert "FIDO_2_1" in r[1] and r[4]["credMgmt"] is True
+    assert r[6] == [2, 1]
     assert ClientPin.is_token_supported(Ctap2(DirectDevice(dev)).info)
 
 
@@ -195,7 +196,7 @@ def test_bound_at_first_use(dev, legacy):
     # the same with a makeCredential first (which uses the token up)
     tok = get_token(dev, PIN)[1] if legacy else token9(dev, P_MC | P_GA)
     dev.touch(TIMEOUT)
-    assert mc(dev, tok, RP_B)[0] == USER_ACTION_TIMEOUT
+    assert mc(dev, tok, RP_B)[0] == OPERATION_DENIED
     dev.touch(TOUCH)
     assert mc(dev, tok, RP_A)[0] == PIN_AUTH_INVALID
     assert mc(dev, tok, RP_B)[0] == OK
@@ -248,7 +249,7 @@ def test_used_up_by_assertion_with_touch_only(dev):
     assert ga(dev, None, cdh=cdh, pa=pa, allow=[rand(64)])[0] == \
         NO_CREDENTIALS
     assert ga(dev, None, cdh=cdh, pa=pa, allow=[cid])[0] == \
-        USER_ACTION_TIMEOUT
+        OPERATION_DENIED
     dev.touch(TOUCH)
     st, r = ga(dev, None, cdh=cdh, pa=pa, allow=[cid])
     assert st == OK and r[2][32] == UP | UV
@@ -575,10 +576,16 @@ def test_python_fido2_uses_permissions(dev):
     cm_ = CredentialManagement(Ctap2(rec), cp.protocol, tok)
     assert cm_.get_metadata()[1] == 2
     assert {r[3]["id"] for r in cm_.enumerate_rps()} == {RP_A}
+    # getPINToken's token has mc and ga only (CTAP 2.1, 6.5.5.7), and
+    # python-fido2 uses 0x0a, which wants cm
     tok = cp.get_pin_token(PIN)
     cm_ = CredentialManagement(Ctap2(rec), cp.protocol, tok)
-    assert len(cm_.enumerate_creds(h(RP_A))) == 2
-    assert pin_requests(rec.take()) == [(9, P_CM, None), (5, None, None)]
+    with pytest.raises(CtapError) as e:
+        cm_.enumerate_creds(h(RP_A))
+    assert e.value.code == PIN_AUTH_INVALID
+    log = rec.take()
+    assert pin_requests(log) == [(9, P_CM, None), (5, None, None)]
+    assert {c for c, _ in log if c not in (CPIN, INFO)} == {0x0A}
 
 
 def test_openssh_uses_permissions(tmp_path, monkeypatch):

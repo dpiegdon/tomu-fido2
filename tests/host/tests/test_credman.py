@@ -50,7 +50,11 @@ def cm(d, sub, params=None, tok=None, **kw):
 
 
 def credman(d, tok):
+    """python-fido2's CredentialManagement (command 0x0a), with a token
+    with the cm permission if TOK is a Pin."""
     ctap = Ctap2(DirectDevice(d))
+    if isinstance(tok, Pin):
+        tok = Pin(tok.d, tok.pin, P_CM, tok.rp)
     return CredentialManagement(ctap, PP, tok() if callable(tok) else tok)
 
 
@@ -315,7 +319,7 @@ def test_parameters(dev):
     cid, _ = make_rk(dev, tok=tok)
     # sub-command
     assert dev.cbor(CM, {3: 1, 4: rand(16)}) == (MISSING_PARAMETER, None)
-    for sub in (0, 7, 8, 0x41, 0x101, 0xffffffff):
+    for sub in (0, 8, 0x41, 0x101, 0xffffffff):     # 7: test_fido21_update
         assert dev.cbor(CM, cm_params(sub, auth=rand(16))) == \
             ((MISSING_PARAMETER if sub == 0 else INVALID_SUBCOMMAND), None)
     assert dev.cbor(CM, {1: -1})[0] == CBOR_UNEXPECTED_TYPE
