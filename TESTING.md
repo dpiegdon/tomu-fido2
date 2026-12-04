@@ -86,7 +86,7 @@ erases this firmware and its storage.
 
 2. Unplug and plug in normally.  **Check:** `dmesg` shows a HID device
    `0483:cdab`, manufacturer `tomu-fido2`, product
-   `FIDO2/U2F key (Tomu) v1.0.1` (the firmware version) and
+   `FIDO2/U2F key (Tomu) v1.1.0` (the firmware version) and
    a serial number of eight hex digits.  The red LED flashes briefly.
 3. Run the guided test and follow its prompts:
 
@@ -130,7 +130,7 @@ The key is empty and has no PIN after `hwtest.py`.
   protocols `2, 1`;
   algorithms `es256`, `eddsa`; minpinlen 4; 8 PIN retries; the
   firmware version as `major: 0x01, minor: 0x00, build: 0x01` and
-  `fwversion: 0x10001` (for 1.0.1).
+  `fwversion: 0x10100` (for 1.1.0).
 * Credential management, once a PIN is set (`fido2-token -S <device>`)
   and a passkey exists (e.g. after the SSH step below):
   `fido2-token -L -r <device>` lists the relying parties,

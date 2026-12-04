@@ -333,7 +333,7 @@ without a directory are in `src/`.
 * Firmware version (set in `version.mk`): in the USB product string,
   in `bcdDevice` (major.minor), in the version bytes of CTAPHID_INIT,
   and in getInfo's `firmwareVersion` as major << 16 | minor << 8 |
-  build (0x10001 for 1.0.1; `fido2-token -I` prints it as `fwversion`),
+  build (0x10100 for 1.1.0; `fido2-token -I` prints it as `fwversion`),
   which grows with every release, as CTAP 2.1, 6.4 requires.  Of the
   clients named here only libfido2 shows it; none acts on it.
 * CTAPHID channels do not separate programs from each other: every
