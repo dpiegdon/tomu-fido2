@@ -20,7 +20,7 @@ WARNING: the test resets the key.  Every credential on it, FIDO2 and
 U2F, and its PIN are destroyed.  Use a spare key, or enrol again
 afterwards.
 
-Takes about five minutes: 20 touches, 3 replugs.
+Takes about five minutes: 21 touches, 3 replugs.
 
     python3 hwtest.py --sim     dry run against the simulator in ../host/
                                 (developers; needs "make test" first)
@@ -49,6 +49,8 @@ VID, PID = 0x0483, 0xCDAB
 AAGUID = bytes.fromhex("941516fd44feda7aa5cd1a1c73be58da")
 
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
+
+E_INVALID_PARAMETER = 0x02
 
 E_CRED_EXCLUDED = 0x19
 E_UNSUPPORTED_OPTION = 0x2B
@@ -433,7 +435,11 @@ def t_info(k, S):
     assert "FIDO_2_1_PRE" in i.versions, i.versions
     assert i.options.get("credentialMgmtPreview") is True
     assert i.options.get("pinUvAuthToken") is True
-    assert "FIDO_2_1" not in i.versions, i.versions
+    # CTAP 2.1: credential management 0x0a, minimum PIN length 4
+    assert "FIDO_2_1" in i.versions, i.versions
+    assert i.options.get("credMgmt") is True
+    assert k.ctap.send_cbor(Ctap2.CMD.GET_INFO).get(0x0D) == 4, \
+        "minPINLength"
     assert "hmac-secret" in i.extensions and "credProtect" in i.extensions
     assert bytes(i.aaguid) == AAGUID
     assert i.options.get("rk") is True and i.options.get("up") is True
@@ -565,6 +571,28 @@ def t_cancel(k, S):
                      {"id": b"cancel"}, ES256,
                      event=ev, on_keepalive=ka)
         assert 2 in seen, "no 'touch needed' keepalive seen"
+    finally:
+        k.env.done_no_touch()
+    assert k.dev.ping(b"alive") == b"alive"
+
+
+def t_selection(k, S):
+    # authenticatorSelection (CTAP 2.1, 0x0b): browsers ask it of every key
+    # plugged in, the touched one is used.
+    seen = []
+    cb = k.ka("select this key")
+    k.ctap.selection(on_keepalive=lambda st: (seen.append(st), cb(st)))
+    assert 2 in seen or not k.env.touch_prompts(), \
+        "no 'touch needed' keepalive seen"
+    # the keys that were not touched get a CTAPHID_CANCEL
+    k.env.no_touch()
+    try:
+        ev = threading.Event()
+
+        def ka(status):
+            if status == 2:
+                ev.set()
+        expect_error(E_CANCEL, k.ctap.selection, event=ev, on_keepalive=ka)
     finally:
         k.env.done_no_touch()
     assert k.dev.ping(b"alive") == b"alive"
@@ -761,6 +789,34 @@ def t_credman(k, S):
                  allow_list=[cred(S["users"][other][0])])
 
 
+def t_rename(k, S):
+    # updateUserInformation (CTAP 2.1): python-fido2 sends it as 0x0a,
+    # which takes a token with the permission cm.
+    assert CredentialManagement.is_update_supported(k.info()), \
+        "getInfo does not announce credMgmt"
+    uid = S["hs_uid"]
+    cid, pub = S["users"][uid]
+    cm = CredentialManagement(k.ctap, PP, k.token(S, P_CM))
+    new = {"id": uid, "name": "Renamed", "displayName": "Renamed by hwtest"}
+    cm.update_user_info(cred(cid), new)
+    (c,) = cm.enumerate_creds(h(RP))
+    assert c[6] == new, c[6]
+    assert c[7]["id"] == cid and same_key(cose_pub(c[8]), pub)
+    # not someone else's user ID
+    expect_error(E_INVALID_PARAMETER, cm.update_user_info, cred(cid),
+                 {"id": b"mallory", "name": "Mallory"})
+    # a getPINToken token has no cm: 0x0a refuses it, the prototype 0x41
+    # still takes it (older clients)
+    tok = k.token(S)
+    expect_error(E_PIN_AUTH_INVALID,
+                 CredentialManagement(k.ctap, PP, tok).get_metadata)
+    r = k.ctap.send_cbor(0x41, {1: 1, 3: 1, 4: PP.authenticate(tok, b"\x01")})
+    assert r[1] == 1, r
+    (c,) = CredentialManagement(k.ctap, PP, k.token(S, P_CM)).enumerate_creds(
+        h(RP))
+    assert c[6] == new, c[6]
+
+
 def t_cred_protect(k, S):
     # credProtect 3: usable only with the PIN, never over U2F
     cdh = rand()
@@ -878,6 +934,7 @@ STEPS = [
     ("FIDO2 login, allow list, wrong site refused", t_get_assertion),
     ("no touch: no presence claimed, no secret", t_silent_assertion),
     ("cancel while waiting for touch", t_cancel),
+    ("authenticatorSelection: touch, cancel", t_selection),
     ("passkeys: two accounts, hmac-secret", t_resident_hmac),
     ("PIN: set (with a touch), wrong PIN counted, PIN required", t_pin_set),
     ("PIN: verified login, names, separate secret", t_pin_use),
@@ -886,6 +943,7 @@ STEPS = [
     ("PIN: change, three wrong tries block", t_pin_change_block),
     ("power cycle: counter, PIN, passkeys, secret kept", t_persistence),
     ("passkeys: list with PIN, delete one (revoked)", t_credman),
+    ("passkeys: rename through 0x0a (cm token)", t_rename),
     ("credProtect 3: only with PIN, never U2F", t_cred_protect),
     ("EdDSA: passkey, hmac-secret, listed, never U2F", t_eddsa),
     ("reset refused after 10 s", t_reset_window),
