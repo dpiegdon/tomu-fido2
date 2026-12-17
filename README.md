@@ -1,5 +1,11 @@
 # tomu-fido2
 
+> [!CAUTION]
+> While this is a neat excursion into FIDO2 on microcontrollers,
+> <b>BOTH SUPPORTED SSH KEY TYPES `sk-ecdsa` AND `sk-ed25519` AND FIDO2 AND PASSKEYS SHOULD BE
+> <a href="https://www.schneier.com/blog/archives/2026/12/new-cryptanalytic-results-against-ecc.html">CONSIDERED USELESS</a>
+> AND NOT USED FOR PRODUCTIVE AUTHENTICATION! THIS HOLDS FOR ALL U2F, FIDO1, FIDO2 AND FIDO2.1 KEYS, NOT JUST THIS ONE.</b>
+
 tomu-fido2 is a FIDO2 and U2F security-key firmware for the original
 [Tomu](https://tomu.im/), the USB board that fits inside the port
 (EFM32HG309, Cortex-M0+, 64 KiB flash, 8 KiB RAM).  With it a Tomu works
